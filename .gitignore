@@ -3,3 +3,4 @@ out/
 *.img
 *.simg
 .DS_Store
+HANDOFF.md
