@@ -1,0 +1,1 @@
+NetworkManager bluetooth tuned tuned-ppd systemd-timesyncd fstrim.timer hexagonrpcd-sdsp

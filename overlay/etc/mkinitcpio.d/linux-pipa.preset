@@ -1,0 +1,4 @@
+# kver is filled in by the build (kernel release string)
+ALL_kver="@KREL@"
+PRESETS=('default')
+default_image="/boot/initramfs-pipa.img"

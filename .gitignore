@@ -1,0 +1,5 @@
+dl/
+out/
+*.img
+*.simg
+.DS_Store

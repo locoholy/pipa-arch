@@ -1,0 +1,11 @@
+# Common to every profile. One package per line or space separated, '#' comments.
+base archlinuxarm-keyring sudo nano vim less man-db man-pages bash-completion htop tmux
+mkinitcpio zram-generator
+# firmware: only what SM8250 needs (QCA6390 Wi-Fi/BT = atheros+qca, GPU/DSP = qcom)
+linux-firmware-qcom linux-firmware-atheros wireless-regdb
+networkmanager bluez bluez-utils openssh
+pipewire pipewire-alsa pipewire-pulse wireplumber alsa-ucm-conf alsa-utils
+mesa vulkan-freedreno
+iio-sensor-proxy libssc
+tuned tuned-ppd
+git curl wget rsync usbutils pciutils e2fsprogs dosfstools

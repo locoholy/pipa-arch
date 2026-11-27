@@ -1,0 +1,6 @@
+gnome-shell gdm gnome-session gnome-control-center gnome-settings-daemon gnome-keyring
+gnome-backgrounds gnome-shell-extensions gnome-tweaks xdg-user-dirs-gtk xdg-desktop-portal-gnome
+nautilus ptyxis gnome-text-editor gnome-system-monitor gnome-disk-utility gnome-calculator
+loupe papers showtime snapshot gnome-software flatpak
+adwaita-fonts noto-fonts noto-fonts-emoji noto-fonts-cjk
+firefox gst-plugins-good gst-plugin-pipewire

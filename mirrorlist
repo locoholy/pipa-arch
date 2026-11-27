@@ -1,0 +1,2 @@
+Server = http://dk.mirror.archlinuxarm.org/$arch/$repo
+Server = http://ca.us.mirror.archlinuxarm.org/$arch/$repo

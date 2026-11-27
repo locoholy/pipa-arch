@@ -1,0 +1,4 @@
+plasma-desktop plasma-nm plasma-pa bluedevil powerdevil kscreen plasma-keyboard
+sddm sddm-kcm konsole dolphin kde-gtk-config breeze-gtk xdg-desktop-portal-kde discover flatpak
+noto-fonts noto-fonts-emoji noto-fonts-cjk
+firefox gst-plugins-good gst-plugin-pipewire

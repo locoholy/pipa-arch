@@ -1,0 +1,29 @@
+# Vendor DSP/GPU/touch/codec firmware for Xiaomi Pad 6, layout identical to Nura's firmware-xiaomi-pipa.
+# Blobs are Xiaomi's own (extracted from stock firmware by pipa-mainline); fetched at build, never committed.
+pkgname=firmware-xiaomi-pipa
+pkgver=3
+pkgrel=1
+pkgdesc="Firmware for Xiaomi Pad 6 (pipa)"
+arch=(aarch64)
+_repo=xiaomi-pipa-firmware
+url="https://github.com/pipa-mainline/$_repo"
+license=(LicenseRef-proprietary)
+options=(!strip)
+_commit=842d35beffeda8c6d1b0e611b335543bf0e6b41e
+source=("$url/archive/$_commit/$_repo-$_commit.tar.gz")
+sha512sums=('cbd61052dd5ddc54ed9290547ab4a63eca59cf113d5b3b0f5d64248b48e3e5616a12bc1296abe05d3ab3556054c3541b2cd5b6fa9d797bc49a5e6f32d5bea961')
+
+package() {
+  local b="$srcdir/$_repo-$_commit" fw="$pkgdir/usr/lib/firmware" q=qcom/sm8250/xiaomi/pipa
+  install -Dm644 -t "$fw/$q" \
+    "$b"/lib/firmware/sm8250/xiaomi/pipa/{a650_zap.mbn,adsp.mbn,adspr.jsn,adspua.jsn,cdsp.mbn,cdspr.jsn,slpi.mbn,slpir.jsn,slpius.jsn,venus.mbn}
+  install -Dm644 -t "$fw/awinic"  "$b"/lib/firmware/awinic/aw88230_2113_pipa.bin
+  install -Dm644 -t "$fw/novatek" "$b"/lib/firmware/novatek/nt36532_{csot,tianma}.bin
+  install -Dm644 -t "$fw/nuvolta" "$b"/lib/firmware/nuvolta/rx1665.bin
+  # hexagonfs tree for the sensor DSP (acdb/dsp not needed, same as Nura)
+  mkdir -p "$pkgdir/usr/share/qcom/sm8250/Xiaomi"
+  cp -r "$b/usr/share/qcom/sm8250/Xiaomi/pipa" "$pkgdir/usr/share/qcom/sm8250/Xiaomi/"
+  rm -rf "$pkgdir/usr/share/qcom/sm8250/Xiaomi/pipa/"{acdb,dsp}
+  find "$pkgdir/usr/share/qcom" -type f -exec chmod 0644 {} +
+  find "$pkgdir/usr/share/qcom" -type d -exec chmod 0755 {} +
+}
