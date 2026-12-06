@@ -1,0 +1,17 @@
+#!/bin/sh
+# Qualcomm PMIC RTC (rtc-pm8xxx) is read-only for Linux and counts from ~1970.
+# Keep offset = real time - RTC in a file; restore time from RTC + offset at boot.
+RTC=/sys/class/rtc/rtc0/since_epoch
+F=/var/lib/pipa-rtc/offset
+[ -r "$RTC" ] || exit 0
+case "$1" in
+  save)
+    # only save when system time is sane (after NTP / restore)
+    now=$(date +%s); [ "$now" -gt 1700000000 ] || exit 0
+    mkdir -p /var/lib/pipa-rtc
+    echo $(( now - $(cat $RTC) )) > "$F.tmp" && mv "$F.tmp" "$F" ;;
+  restore)
+    [ -s "$F" ] || exit 0
+    t=$(( $(cat $RTC) + $(cat "$F") ))
+    [ "$t" -gt "$(date +%s)" ] && date -s "@$t" >/dev/null; exit 0 ;;
+esac

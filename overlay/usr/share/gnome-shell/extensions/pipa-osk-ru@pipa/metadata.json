@@ -1,0 +1,1 @@
+{"uuid":"pipa-osk-ru@pipa","name":"Russian OSK in terminal","description":"Adds ru-extended on-screen keyboard layout so the OSK shows Cyrillic in terminals (GNOME ships only us/de/at/za extended).","shell-version":["49","50","51"]}

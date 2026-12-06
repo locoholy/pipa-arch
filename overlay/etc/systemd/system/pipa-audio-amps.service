@@ -1,0 +1,12 @@
+[Unit]
+Description=Xiaomi Pad 6 speaker amplifiers: 0 dB, Music profile
+After=alsa-restore.service sound.target
+ConditionPathExists=/sys/bus/i2c/devices/1-0036
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pipa-audio-amps
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

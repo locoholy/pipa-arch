@@ -1,0 +1,2 @@
+# Hide Android/firmware partitions (UFS LUNs) from udisks/Nautilus. Keep userdata (root) and ESP visible to the system only.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="sd[a-f]*", ENV{UDISKS_IGNORE}="1"

@@ -1,0 +1,23 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] arm64: dts: qcom: sm8250-xiaomi-pipa: enable DisplayPort
+
+The DP controller is wired to the USB-C QMP combo PHY (mdss_dp_out ->
+usb_1_qmpphy_dp_in) and the connector advertises the DP altmode, but
+mdss_dp was left disabled, so no DP connector was created. Enabling it
+gives working USB-C DP Alt Mode output through hubs/docks.
+
+Tested on Xiaomi Pad 6 (CSOT panel), 7.3.6, 1920x1080@60 via USB-C hub.
+---
+--- a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
+@@ -807,6 +807,10 @@
+ 	status = "okay";
+ };
+ 
++&mdss_dp {
++	status = "okay";
++};
++
+ &mdss_dp_out {
+ 	data-lanes = <0 1>;
+ 	remote-endpoint = <&usb_1_qmpphy_dp_in>;

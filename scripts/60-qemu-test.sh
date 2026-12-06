@@ -68,4 +68,4 @@ check "systemd-boot loaded entry"   'qemu smoke test|systemd-boot|EFI stub'
 check "kernel booted"               'Linux version 7\.'
 check "initramfs mounted root"      'Reached target .*(Initrd Root File System|Switch Root)|Switching root'
 check "systemd userspace reached"   'Reached target .*Multi-User System|login:'
-echo "--- failed units:"; grep -aE 'FAILED|Failed to start' "$L" | sed 's/\x1b\[[0-9;]*m//g' | sort -u | head -30
+echo "--- failed units:"; grep -aE 'FAILED|Failed to start' "$L" | sed 's/\x1b\[[0-9;]*m//g' | sort -u | head -30 || true

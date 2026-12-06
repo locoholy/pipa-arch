@@ -1,0 +1,54 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] power: supply: qcom_pm8150b: program fast-charge current from battery info
+
+FAST_CHARGE_CURRENT_CFG was never written, so charging stayed at the PMIC
+reset default of 2 A whatever the battery allows. Program
+constant-charge-current-max-microamp from the monitored battery.
+
+Tested on Xiaomi Pad 6 (9 V PD): 1.5 A -> 2.9 A into the battery,
+battery <= 32 C, PMIC <= 65 C over 18 min.
+---
+--- a/drivers/power/supply/qcom_pm8150b_charger.c
++++ b/drivers/power/supply/qcom_pm8150b_charger.c
+@@ -260,6 +260,9 @@
+ #define CURRENT_SCALE_FACTOR			50000
+ #define SMB5_APSD_MAX_RERUNS			10
+ 
++/* FAST_CHARGE_CURRENT_CFG: 50 mA steps, hardware range 0..8 A */
++#define FAST_CHARGE_CURRENT_MAX_UA		8000000
++
+ #define FLOAT_VOLTAGE_MIN_UV			3600000
+ #define FLOAT_VOLTAGE_MAX_UV			4790000
+ #define FLOAT_VOLTAGE_STEP_UV			10000
+@@ -915,6 +918,7 @@
+ 	struct smb5_chip *chip;
+ 	int rc, irq;
+ 	int float_voltage_uv;
++	int fcc_ua;
+ 
+ 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
+ 	if (!chip)
+@@ -1001,6 +1005,23 @@
+ 	if (rc < 0)
+ 		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
+ 
++	/*
++	 * The fast-charge current resets to 2 A, which is a PMIC default, not a
++	 * property of the battery. Program the limit the battery declares.
++	 */
++	fcc_ua = chip->batt_info->constant_charge_current_max_ua;
++	if (fcc_ua > 0) {
++		fcc_ua = min(fcc_ua, FAST_CHARGE_CURRENT_MAX_UA);
++		rc = regmap_update_bits(chip->regmap,
++					chip->base + FAST_CHARGE_CURRENT_CFG,
++					FAST_CHARGE_CURRENT_SETTING_MASK,
++					fcc_ua / CURRENT_SCALE_FACTOR);
++		if (rc < 0)
++			return dev_err_probe(chip->dev, rc,
++					     "Couldn't set fast-charge current\n");
++		dev_info(chip->dev, "fast-charge current %d mA\n", fcc_ua / 1000);
++	}
++
+ 	rc = smb5_init_irq(chip, &irq, "bat-ov", smb5_handle_batt_overvoltage);
+ 	if (rc < 0)
+ 		return rc;

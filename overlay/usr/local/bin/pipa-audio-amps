@@ -1,0 +1,11 @@
+#!/bin/sh
+# Xiaomi Pad 6 (pipa): four aw88261 speaker amps.
+# Driver default volume 270 (-22.5 dB) is far too quiet; 360 = 0 dB.
+# Profile "Music" as on Android (IPEAK 3 A); "Mmi" (4 A) can brown out the battery on loud bass.
+i=0
+while [ ! -e /dev/snd/controlC0 ] && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+for a in PL PR SL SR; do
+    amixer -c 0 -q sset "Amplifier $a PCM" 360
+    amixer -c 0 -q sset "Amplifier $a Profile Set" Music
+done
+alsactl store 0 2>/dev/null || true

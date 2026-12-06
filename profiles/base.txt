@@ -9,3 +9,5 @@ mesa vulkan-freedreno
 iio-sensor-proxy libssc
 tuned tuned-ppd
 git curl wget rsync usbutils pciutils e2fsprogs dosfstools
+
+gptfdisk   # sgdisk: mark A/B slot successful

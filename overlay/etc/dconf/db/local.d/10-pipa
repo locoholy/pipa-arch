@@ -1,0 +1,16 @@
+[org/gnome/shell]
+# Cyrillic on-screen keyboard in terminals (GNOME has no ru-extended layout)
+enabled-extensions=['pipa-osk-ru@pipa', 'pipa-touch-scroll@pipa', 'pipa-portrait-tile@pipa', 'pipa-charge-limit@pipa']
+
+[org/gnome/settings-daemon/plugins/power]
+# suspend is masked on pipa (s2idle not reliable); pipa-powerkey handles the key
+power-button-action='nothing'
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+# auto-brightness kept twitching the backlight
+ambient-enabled=false
+
+[org/gnome/desktop/peripherals/keyboard]
+# on-screen keyboard Backspace erased everything with the stock 500/30
+delay=uint32 650
+repeat-interval=uint32 70

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Pack rootfs/ESP into flashable images. No loop devices needed (mkfs -d / mtools). Runs INSIDE pipa-builder.
-#   ESP_MB   ESP image size in MiB (default 256; must fit the 'rawdump' partition)
+#   ESP_MB   ESP image size in MiB (default 128; must fit the 'rawdump' partition)
 set -euo pipefail
-PROFILE="${PROFILE:-gnome}"; ESP_MB="${ESP_MB:-256}"
+PROFILE="${PROFILE:-gnome}"; ESP_MB="${ESP_MB:-128}"
 R=/work/rootfs-$PROFILE; E=/work/esp-$PROFILE; O=/out/images/$PROFILE
 rm -rf "$O"; mkdir -p "$O"
 

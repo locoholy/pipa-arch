@@ -1,0 +1,113 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] Input: nt36523: fix use-after-free of the event workqueue on shutdown
+
+nvt_ts_shutdown() destroyed ts->event_wq without clearing it, but the DSI
+panel is shut down after the touchscreen and still calls the panel
+follower hooks, which flushed the freed workqueue (NULL deref in
+__flush_workqueue from PID 1, reboot hangs with a dark screen) and talked
+SPI to a powered-off chip. Mark the device as shutting down and make the
+follower hooks no-ops then. Allocate ts with devm so it outlives the devm
+panel follower on remove()/probe failure. Use an unbound workqueue for
+the ESD check to silence the WQ_PERCPU warning at probe.
+---
+--- a/drivers/input/touchscreen/nt36523/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36523/nt36xxx.c
+@@ -1231,7 +1231,7 @@
+ 
+ 	NVT_LOG("probe start\n");
+ 
+-	ts = kzalloc(sizeof(struct nvt_ts_data), GFP_KERNEL);
++	ts = devm_kzalloc(&client->dev, sizeof(struct nvt_ts_data), GFP_KERNEL);
+ 	if (ts == NULL) {
+ 		NVT_ERR("failed to allocated memory for nvt ts data\n");
+ 		return -ENOMEM;
+@@ -1508,7 +1508,7 @@
+ 	NVT_LOG("NVT_TOUCH_ESD_PROTECT is %d\n", NVT_TOUCH_ESD_PROTECT);
+ #if NVT_TOUCH_ESD_PROTECT
+ 	INIT_DELAYED_WORK(&nvt_esd_check_work, nvt_esd_check_func);
+-	nvt_esd_check_wq = alloc_workqueue("nvt_esd_check_wq", WQ_MEM_RECLAIM, 1);
++	nvt_esd_check_wq = alloc_workqueue("nvt_esd_check_wq", WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
+ 	if (!nvt_esd_check_wq) {
+ 		NVT_ERR("nvt_esd_check_wq create workqueue failed\n");
+ 		ret = -ENOMEM;
+@@ -1607,10 +1607,6 @@
+ 		ts->xbuf = NULL;
+ 	}
+ err_malloc_xbuf:
+-	if (ts) {
+-		kfree(ts);
+-		ts = NULL;
+-	}
+ 	return ret;
+ }
+ 
+@@ -1625,6 +1621,8 @@
+ {
+ 	NVT_LOG("Removing driver...\n");
+ 
++	WRITE_ONCE(ts->shutting_down, true);
++
+ 	pen_charge_state_notifier_unregister_client(&ts->pen_charge_state_notifier);
+ 	cancel_work_sync(&ts->pen_charge_state_change_work);
+ 
+@@ -1666,20 +1664,24 @@
+ 	}
+ 
+ 	spi_set_drvdata(client, NULL);
+-
+-	if (ts) {
+-		kfree(ts);
+-		ts = NULL;
+-	}
+ }
+ 
+ static void nvt_ts_shutdown(struct spi_device *client)
+ {
+ 	NVT_LOG("Shutdown driver...\n");
++
++	/*
++	 * The panel is shut down after us and still calls our follower hooks;
++	 * they must not touch the destroyed workqueue or the powered-off chip.
++	 */
++	WRITE_ONCE(ts->shutting_down, true);
+ 
+ 	nvt_irq_enable(false);
+ 
+-	destroy_workqueue(ts->event_wq);
++	if (ts->event_wq) {
++		destroy_workqueue(ts->event_wq);
++		ts->event_wq = NULL;
++	}
+ 
+ #if NVT_TOUCH_ESD_PROTECT
+ 	if (nvt_esd_check_wq) {
+@@ -1898,6 +1900,9 @@
+ {
+ 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
+ 
++	if (READ_ONCE(ts->shutting_down))
++		return 0;
++
+ 	ts->panel_on = true;
+ 
+ 	NVT_LOG("panel prepared\n");
+@@ -1916,6 +1921,9 @@
+ {
+ 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
+ 
++	if (READ_ONCE(ts->shutting_down))
++		return 0;
++
+ 	ts->panel_on = false;
+ 
+ 	NVT_LOG("panel unpreparing\n");
+--- a/drivers/input/touchscreen/nt36523/nt36xxx.h
++++ b/drivers/input/touchscreen/nt36523/nt36xxx.h
+@@ -144,6 +144,7 @@
+ #endif
+ 	struct drm_panel_follower panel_follower;
+ 	bool panel_on;
++	bool shutting_down;	/* no panel-follower work after shutdown/remove */
+ 	uint32_t config_array_size;
+ 	struct nvt_config_info *config_array;
+ 	const struct nvt_ts_desc *desc;

@@ -1,0 +1,12 @@
+[Unit]
+Description=Android-like power key (short press blanks/wakes the screen, hold for the power menu)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/pipa-powerkey
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,98 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] drm/msm/dpu: pair DSC_n with PINGPONG_n on DPU < 7
+
+Before DSC 1.2 there is no DSC mux: PINGPONG_n feeds DSC_n. The RM picked
+the first free DSC blocks with only an even/odd check, so whenever another
+CRTC (an external DP monitor) held PINGPONG_0/1, the DSI panel got PP2/PP3
+plus DSC0/DSC1 and its stream went through unconfigured DSC2/DSC3: grey,
+flickering panel after login with a monitor, hub replug or DSI off/on.
+Found by comparing DPU devcoredumps (PP_DSC_MODE on PP2/3, DSC2/3 empty).
+Tested on Xiaomi Pad 6 (sm8250, DPU 6.0).
+---
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+@@ -54,6 +54,11 @@
+ 	memset(rm, 0, sizeof(*rm));
+ 
+ 	rm->has_legacy_ctls = (cat->mdss_ver->core_major_ver < 5);
++	/*
++	 * Before DSC 1.2 (DPU 7.x) there is no DSC mux: PINGPONG_n feeds DSC_n
++	 * (PP_DSC_MODE). The DSC must have the same index as the pingpong.
++	 */
++	rm->dsc_fixed_to_pp = (cat->mdss_ver->core_major_ver < 7);
+ 
+ 	/* Interrogate HW catalog and create tracking items for hw blocks */
+ 	for (i = 0; i < cat->mixer_count; i++) {
+@@ -515,7 +520,44 @@
+ 
+ 	return 0;
+ }
++
++/*
++ * DPU < 7: give the CRTC exactly the DSC blocks behind its pingpongs.
++ * Picking "first free" DSC (with only an even/odd check) breaks as soon as
++ * another CRTC holds PINGPONG_0/1: e.g. DSI on PP2/PP3 got DSC0/DSC1, so the
++ * stream went through unconfigured DSC2/DSC3 and the panel showed garbage.
++ */
++static int _dpu_rm_dsc_alloc_fixed(struct dpu_rm *rm,
++				   struct dpu_global_state *global_state,
++				   uint32_t crtc_id,
++				   const struct msm_display_topology *top)
++{
++	int num_dsc = 0;
++	int pp_idx = 0;
+ 
++	while (num_dsc < top->num_dsc) {
++		pp_idx = _dpu_rm_pingpong_next_index(global_state, pp_idx, crtc_id);
++		if (pp_idx < 0)
++			break;
++
++		if (pp_idx >= ARRAY_SIZE(rm->dsc_blks) || !rm->dsc_blks[pp_idx] ||
++		    reserved_by_other(global_state->dsc_to_crtc_id, pp_idx, crtc_id))
++			return -ENAVAIL;
++
++		global_state->dsc_to_crtc_id[pp_idx] = crtc_id;
++		num_dsc++;
++		pp_idx++;
++	}
++
++	if (num_dsc < top->num_dsc) {
++		DPU_ERROR("DSC allocation failed num_dsc=%d required=%d\n",
++			   num_dsc, top->num_dsc);
++		return -ENAVAIL;
++	}
++
++	return 0;
++}
++
+ static int _dpu_rm_dsc_alloc(struct dpu_rm *rm,
+ 			     struct dpu_global_state *global_state,
+ 			     uint32_t crtc_id,
+@@ -629,6 +671,9 @@
+ 	 * 5) pair: encoder +--> pp_idx_0 --> dsc_idx_0
+ 	 *                  +--> pp_idx_1 --> dsc_idx_1
+ 	 */
++
++	if (rm->dsc_fixed_to_pp)
++		return _dpu_rm_dsc_alloc_fixed(rm, global_state, crtc_id, top);
+ 
+ 	/* num_dsc should be either 1, 2 or 4 */
+ 	if (top->num_dsc > top->num_intf)	/* merge mode */
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
+@@ -25,6 +25,7 @@
+  * @hw_sspp: array of sspp hardware resources
+  * @cdm_blk: cdm hardware resource
+  * @has_legacy_ctls: DPU uses pre-ACTIVE CTL blocks.
++ * @dsc_fixed_to_pp: DSC_n is hardwired behind PINGPONG_n (no DSC mux).
+  */
+ struct dpu_rm {
+ 	struct dpu_hw_blk *pingpong_blks[PINGPONG_MAX - PINGPONG_0];
+@@ -39,6 +40,7 @@
+ 	struct dpu_hw_sspp *hw_sspp[SSPP_MAX - SSPP_NONE];
+ 	struct dpu_hw_blk *cdm_blk;
+ 	bool has_legacy_ctls;
++	bool dsc_fixed_to_pp;
+ };
+ 
+ struct dpu_rm_sspp_requirements {

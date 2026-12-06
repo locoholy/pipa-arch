@@ -1,0 +1,6 @@
+[Unit]
+Description=Save PMIC RTC offset after time sync
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pipa-rtc-offset save

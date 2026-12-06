@@ -1,0 +1,6 @@
+{
+  "uuid": "pipa-charge-limit@pipa",
+  "name": "Зарядка до 80%",
+  "description": "Переключатель ограничения заряда (служба pipa-charge-limit).",
+  "shell-version": ["51"]
+}

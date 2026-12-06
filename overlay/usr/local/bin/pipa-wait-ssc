@@ -1,0 +1,8 @@
+#!/bin/sh
+# The sensor DSP (SLPI) answers 25-60 s after boot. iio-sensor-proxy probes SSC sensors once at start
+# and never retries, so starting it earlier loses the accelerometer (no auto-rotate). Wait for it.
+for i in $(seq 90); do
+  timeout 6 ssccli --sensor accelerometer --timeout 4 2>/dev/null | grep -q measurement && { echo "SSC ready after ~$((i*2)) s"; exit 0; }
+  sleep 2
+done
+echo "SSC accelerometer not answering, starting anyway"

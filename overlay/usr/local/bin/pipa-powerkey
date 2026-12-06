@@ -1,0 +1,174 @@
+#!/usr/bin/python3 -I
+# Кнопка питания как на Android:
+#   короткое нажатие — экран гаснет (блокировка), ещё раз — просыпается;
+#   удержание ≥ LONG_PRESS с — меню «Перезапуск / Выключение»;
+#   питание + громкость вниз (в любом порядке) — снимок экрана.
+# Сон системы не используется: suspend.target на планшете замаскирован.
+# Читает /dev/input напрямую (пользователь в группе input).
+import os, struct, sys, time, subprocess
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+LONG_PRESS = 0.8          # с
+KEY_POWER = 116
+KEY_VOLUMEDOWN = 114
+EV_KEY = 1
+EVFMT = 'llHHi'
+EVSIZE = struct.calcsize(EVFMT)
+
+
+def find_device(part, required=True):
+    name = None
+    with open('/proc/bus/input/devices') as f:
+        for line in f:
+            if line.startswith('N: Name='):
+                name = line.split('=', 1)[1].strip().strip('"')
+            elif line.startswith('H: Handlers=') and name and part in name:
+                for h in line.split('=', 1)[1].split():
+                    if h.startswith('event'):
+                        return '/dev/input/' + h
+    if required:
+        sys.exit(f'pipa-powerkey: устройство {part} не найдено')
+    return None
+
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def power_save(mode=None):
+    """Без аргумента — текущий режим экрана (0 вкл, 3 выкл); с аргументом — задать."""
+    if mode is None:
+        r = bus.call_sync('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+                          'org.freedesktop.DBus.Properties', 'Get',
+                          GLib.Variant('(ss)', ('org.gnome.Mutter.DisplayConfig', 'PowerSaveMode')),
+                          None, Gio.DBusCallFlags.NONE, -1, None)
+        return r.unpack()[0]
+    bus.call_sync('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+                  'org.freedesktop.DBus.Properties', 'Set',
+                  GLib.Variant('(ssv)', ('org.gnome.Mutter.DisplayConfig', 'PowerSaveMode',
+                                         GLib.Variant('i', mode))),
+                  None, Gio.DBusCallFlags.NONE, -1, None)
+
+
+def screensaver(method, args=None):
+    try:
+        bus.call_sync('org.gnome.ScreenSaver', '/org/gnome/ScreenSaver',
+                      'org.gnome.ScreenSaver', method, args, None,
+                      Gio.DBusCallFlags.NONE, -1, None)
+    except GLib.Error as e:
+        print('screensaver:', e.message, flush=True)
+
+
+state = {'blanked': False, 'on_since': None, 'down_at': None, 'timer': 0, 'long': False,
+         'vol_down': False, 'combo': False}
+
+
+def screenshot():
+    # Shift+PrtSc нажимает расширение deckvoice@pipa: у оболочки есть виртуальная
+    # клавиатура, а org.gnome.Shell.Screenshot чужим процессам закрыт.
+    try:
+        bus.call_sync('dev.deckvoice.Shell', '/dev/deckvoice/Shell', 'dev.deckvoice.Shell',
+                      'Screenshot', None, None, Gio.DBusCallFlags.NONE, 2000, None)
+    except GLib.Error as e:
+        print('screenshot:', e.message, flush=True)
+
+
+def start_combo():
+    if state['timer']:
+        GLib.source_remove(state['timer'])
+        state['timer'] = 0
+    state['combo'] = True
+    screenshot()
+
+
+def blank():
+    screensaver('Lock')
+    power_save(3)
+    state['blanked'] = True
+    state['on_since'] = None
+
+
+def wake():
+    power_save(0)
+    screensaver('SimulateUserActivity')
+    state['blanked'] = False
+
+
+def on_long():
+    state['timer'] = 0
+    state['long'] = True
+    if power_save() != 0:
+        wake()
+    subprocess.Popen(['gnome-session-quit', '--power-off'])
+    return GLib.SOURCE_REMOVE
+
+
+def poll():
+    # Экран разбудили не кнопкой (тачем, уведомлением) — забываем, что гасили.
+    if state['blanked']:
+        if power_save() == 0:
+            if state['on_since'] is None:
+                state['on_since'] = time.monotonic()
+            elif time.monotonic() - state['on_since'] > 1.5 and state['down_at'] is None:
+                state['blanked'] = False
+        else:
+            state['on_since'] = None
+    return GLib.SOURCE_CONTINUE
+
+
+def on_event(fd, cond):
+    data = os.read(fd, EVSIZE * 64)
+    for i in range(0, len(data) - EVSIZE + 1, EVSIZE):
+        _, _, typ, code, val = struct.unpack(EVFMT, data[i:i + EVSIZE])
+        if typ != EV_KEY or code != KEY_POWER or val == 2:
+            continue
+        if val == 1:
+            if state['vol_down']:
+                state['down_at'] = time.monotonic()
+                start_combo()
+                continue
+            state['combo'] = False
+            # Решение «гасить или будить» принимаем по состоянию на момент нажатия:
+            # Mutter может сам зажечь экран от этого же нажатия.
+            state['was_off'] = state['blanked'] or power_save() != 0
+            state['down_at'] = time.monotonic()
+            state['long'] = False
+            state['timer'] = GLib.timeout_add(int(LONG_PRESS * 1000), on_long)
+        else:
+            if state['timer']:
+                GLib.source_remove(state['timer'])
+                state['timer'] = 0
+            if not state['long'] and not state['combo'] and state['down_at'] is not None:
+                try:
+                    wake() if state.get('was_off') else blank()
+                except GLib.Error as e:
+                    print('display:', e.message, flush=True)
+            state['down_at'] = None
+    return GLib.SOURCE_CONTINUE
+
+
+def on_volume(fd, cond):
+    data = os.read(fd, EVSIZE * 64)
+    for i in range(0, len(data) - EVSIZE + 1, EVSIZE):
+        _, _, typ, code, val = struct.unpack(EVFMT, data[i:i + EVSIZE])
+        if typ != EV_KEY or code != KEY_VOLUMEDOWN or val == 2:
+            continue
+        state['vol_down'] = val == 1
+        # Громкость нажали, пока держат питание — тоже снимок.
+        if val == 1 and state['down_at'] is not None and not state['long'] and not state['combo']:
+            start_combo()
+    return GLib.SOURCE_CONTINUE
+
+
+dev = find_device('pwrkey')
+fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+print('pipa-powerkey: слушаю', dev, flush=True)
+GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, fd, GLib.IOCondition.IN, on_event)
+vdev = find_device('resin', required=False)
+if vdev:
+    vfd = os.open(vdev, os.O_RDONLY | os.O_NONBLOCK)
+    print('pipa-powerkey: громкость вниз —', vdev, flush=True)
+    GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, vfd, GLib.IOCondition.IN, on_volume)
+GLib.timeout_add(500, poll)
+GLib.MainLoop().run()

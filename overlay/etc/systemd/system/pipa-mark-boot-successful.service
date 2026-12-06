@@ -1,0 +1,11 @@
+[Unit]
+Description=Mark the active A/B slot as successfully booted (stop ABL retry countdown)
+After=multi-user.target
+ConditionPathExists=/dev/disk/by-partlabel/boot_b
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pipa-mark-boot-successful
+
+[Install]
+WantedBy=multi-user.target

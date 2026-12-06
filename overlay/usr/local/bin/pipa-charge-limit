@@ -1,0 +1,36 @@
+#!/usr/bin/python3 -I
+# Ограничение заряда батареи (обходная зарядка).
+# Заряд >= LIMIT — заряд выключается, планшет питается от провода, батарея стоит.
+# Заряд <= LIMIT-5 — заряд снова включается. LIMIT=100 — обычная зарядка.
+# LIMIT читается из /etc/pipa-charge-limit (его пишет переключатель в быстрых настройках).
+import time, sys
+CONF = '/etc/pipa-charge-limit'
+CAP = '/sys/class/power_supply/qcom-battery/capacity'
+EN = '/sys/class/power_supply/pm8150b-charger/charging_enabled'
+HYST = 5
+
+def rd(p, default=None):
+    try:
+        with open(p) as f: return f.read().strip()
+    except OSError: return default
+
+def limit():
+    try: v = int(rd(CONF, '80'))
+    except ValueError: v = 80
+    return max(50, min(100, v))
+
+def set_en(on):
+    want = '1' if on else '0'
+    if rd(EN) != want:
+        with open(EN, 'w') as f: f.write(want)
+        print(f'pipa-charge-limit: заряд {"включён" if on else "выключен"} '
+              f'(батарея {rd(CAP)}%, предел {limit()}%)', flush=True)
+
+while True:
+    try:
+        lim, cap = limit(), int(rd(CAP, '0'))
+        if lim >= 100 or cap <= lim - HYST: set_en(True)
+        elif cap >= lim: set_en(False)
+    except Exception as e:
+        print('pipa-charge-limit:', e, file=sys.stderr, flush=True)
+    time.sleep(10)

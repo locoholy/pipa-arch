@@ -1,1 +1,3 @@
 NetworkManager bluetooth tuned tuned-ppd systemd-timesyncd fstrim.timer hexagonrpcd-sdsp
+
+bt-set-addr pipa-rtc-restore pipa-rtc-save.timer pipa-mark-boot-successful pipa-audio-amps pipa-charge-limit

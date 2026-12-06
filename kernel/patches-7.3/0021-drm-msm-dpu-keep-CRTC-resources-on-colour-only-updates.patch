@@ -1,0 +1,54 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] drm/msm/dpu: keep CRTC resources on colour-only updates
+
+dpu_crtc_atomic_check() released and re-reserved LM/CTL/PP/DSC whenever
+color_mgmt_changed was set, although that is not a modeset. mutter re-sets
+GAMMA_LUT/CTM on every layout change, so when the built-in DSI panel was
+turned off, the still-active DP CRTC got the blocks DSI just freed without
+a modeset: its INTF was never re-bound, the old CTL kept staging an SSPP
+that was reused elsewhere (SMMU faults, dead external monitor). Keep the
+current blocks for colour-only changes when the DSPP need is unchanged.
+Verified with drm.debug: DP crtc had color_mgmt_changed=1, mode_changed=0.
+---
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1517,6 +1517,29 @@
+ 		new_crtc_state->mode_changed = true;
+ 
+ 	return 0;
++}
++
++/*
++ * A colour-only update (GAMMA_LUT/CTM, no modeset) on an active CRTC must not
++ * release and re-reserve its LM/CTL/PP/DSC: in a commit that also disables
++ * another CRTC, the RM hands this CRTC the freed blocks, but without a
++ * modeset its INTF is never re-bound and the old CTL keeps staging a now
++ * reused SSPP (SMMU faults, dead external monitor when the panel is turned
++ * off; mutter re-sets colour properties on every layout change).
++ * Keep the current blocks when the DSPP requirement is unchanged.
++ */
++static bool dpu_crtc_color_change_keeps_resources(struct drm_crtc_state *crtc_state)
++{
++	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc_state);
++	bool want_dspp = crtc_state->ctm || crtc_state->gamma_lut;
++	bool have_dspp;
++
++	if (drm_atomic_crtc_needs_modeset(crtc_state) || !cstate->num_mixers)
++		return false;
++
++	have_dspp = !!cstate->mixers[0].hw_dspp;
++
++	return want_dspp == have_dspp;
+ }
+ 
+ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+@@ -1536,7 +1559,8 @@
+ 
+ 	/* don't reallocate resources if only ACTIVE has beeen changed */
+ 	if (crtc_state->mode_changed || crtc_state->connectors_changed ||
+-	    crtc_state->color_mgmt_changed) {
++	    (crtc_state->color_mgmt_changed &&
++	     !dpu_crtc_color_change_keeps_resources(crtc_state))) {
+ 		rc = dpu_crtc_assign_resources(crtc, crtc_state);
+ 		if (rc < 0)
+ 			return rc;

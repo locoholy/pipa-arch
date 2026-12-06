@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Wed, 9 Sep 2026 00:00:00 +0000
+Subject: [PATCH 14/14] drm/msm/dsi: phy: 7nm: power up DIGTOP together with PLL
+
+dsi_pll_7nm_vco_prepare() de-asserts PLL_SHUTDOWNB and starts the PLL,
+but leaves the PHY digital top powered down; only dsi_7nm_phy_enable()
+sets DIGTOP_PWRDN_B. When the clock framework enables the PHY PLL from
+of_clk_set_defaults() at probe time, the PLL fails to lock (status=0x0)
+and the display goes black on DRM handover.
+
+Power up DIGTOP_PWRDN_B together with PLL_SHUTDOWNB, and power it down
+together with it.
+---
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index 1111111..2222222 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -413,7 +413,8 @@
+ 	} /* else: == 0 */
+ 
+ 	data = readl(pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+-	data &= ~DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
++	data &= ~(DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
++		  DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB);
+ 	writel(0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
+ 	writel(data, pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
+@@ -430,7 +431,8 @@
+ 	WARN_ON(pll->pll_enable_cnt == INT_MAX);
+ 
+ 	data = readl(pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+-	data |= DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
++	data |= DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
++		DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
+ 	writel(data, pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 
+ 	writel(0xc0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
+-- 
+2.47.0

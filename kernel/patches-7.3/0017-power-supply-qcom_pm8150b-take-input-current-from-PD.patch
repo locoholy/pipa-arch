@@ -1,0 +1,204 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] power: supply: qcom_pm8150b: take input current from Type-C/PD
+
+BC1.2 detection never completes when the tablet is USB host behind a
+hub, so the input limit stayed at 500 mA and the battery drained on a
+PD-powered dock. Use the tcpm supply current (PD contract / Rp), apply
+it in HC mode (ICL_OVERRIDE_AFTER_APSD, as downstream SW_OVERRIDE_HC_MODE),
+stop endless APSD reruns and the "Apsd not ready" log spam.
+---
+--- a/drivers/power/supply/qcom_pm8150b_charger.c
++++ b/drivers/power/supply/qcom_pm8150b_charger.c
+@@ -258,6 +258,7 @@
+ 
+ /* pmi8150b registers represent current in increments of 50mA */
+ #define CURRENT_SCALE_FACTOR			50000
++#define SMB5_APSD_MAX_RERUNS			10
+ 
+ #define FLOAT_VOLTAGE_MIN_UV			3600000
+ #define FLOAT_VOLTAGE_MAX_UV			4790000
+@@ -310,6 +311,7 @@
+ 	struct iio_channel *usb_in_v_chan;
+ 
+ 	struct power_supply *chg_psy;
++	unsigned int apsd_reruns;
+ };
+ 
+ static enum power_supply_property smb5_properties[] = {
+@@ -362,7 +364,7 @@
+ 		return rc;
+ 	}
+ 	if (!(apsd_stat & APSD_DTC_STATUS_DONE_BIT)) {
+-		dev_err(chip->dev, "Apsd not ready");
++		dev_dbg(chip->dev, "Apsd not ready");
+ 		return -EAGAIN;
+ 	}
+ 
+@@ -466,6 +468,7 @@
+ static int smb5_set_current_limit(struct smb5_chip *chip, unsigned int val)
+ {
+ 	unsigned char val_raw;
++	int rc;
+ 
+ 	if (val > 4950000) {
+ 		dev_err(chip->dev,
+@@ -474,10 +477,42 @@
+ 	}
+ 	val_raw = val / CURRENT_SCALE_FACTOR;
+ 
+-	return regmap_write(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
+-		val_raw);
++	rc = regmap_write(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
++			  val_raw);
++	if (rc < 0)
++		return rc;
++
++	/*
++	 * Above the SDP default, use the SW limit in high-current mode even
++	 * without an APSD result (PD contracts, Type-C Rp current, host mode
++	 * where BC1.2 never completes). Mirrors SW_OVERRIDE_HC_MODE in the
++	 * downstream smb5-lib.
++	 */
++	return regmap_update_bits(chip->regmap, chip->base + USBIN_LOAD_CFG,
++				  ICL_OVERRIDE_AFTER_APSD_BIT,
++				  val > SDP_CURRENT_UA ?
++				  ICL_OVERRIDE_AFTER_APSD_BIT : 0);
+ }
+ 
++/* Input current advertised by the Type-C/PD port (tcpm), if any. */
++static int smb5_get_supplier_current(struct smb5_chip *chip, unsigned int *ua)
++{
++	union power_supply_propval val;
++
++	if (power_supply_get_property_from_supplier(chip->chg_psy,
++						    POWER_SUPPLY_PROP_ONLINE,
++						    &val) || !val.intval)
++		return -ENODEV;
++
++	if (power_supply_get_property_from_supplier(chip->chg_psy,
++						    POWER_SUPPLY_PROP_CURRENT_MAX,
++						    &val) || val.intval <= 0)
++		return -ENODEV;
++
++	*ua = min_t(unsigned int, val.intval, CURRENT_MAX_UA);
++	return 0;
++}
++
+ static int smb5_set_prop_charging_enabled(struct smb5_chip *chip, unsigned int val)
+ {
+ 	return regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
+@@ -494,8 +529,19 @@
+ 	chip = container_of(work, struct smb5_chip, status_change_work.work);
+ 
+ 	smb5_get_prop_usb_online(chip, &usb_online);
+-	if (!usb_online)
++	if (!usb_online) {
++		chip->apsd_reruns = 0;
++		return;
++	}
++
++	/* A PD contract / Type-C current from tcpm beats BC1.2 detection. */
++	if (!smb5_get_supplier_current(chip, &current_ua) &&
++	    current_ua > SDP_CURRENT_UA) {
++		chip->apsd_reruns = 0;
++		smb5_set_current_limit(chip, current_ua);
++		power_supply_changed(chip->chg_psy);
+ 		return;
++	}
+ 
+ 	for (count = 0; count < 3; count++) {
+ 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
+@@ -511,6 +557,16 @@
+ 	}
+ 
+ 	if (rc < 0) {
++		/*
++		 * BC1.2 never completes while we are the USB host (e.g. behind
++		 * a hub); stay at the SDP default instead of retrying forever.
++		 */
++		if (++chip->apsd_reruns > SMB5_APSD_MAX_RERUNS) {
++			dev_dbg(chip->dev, "APSD not done, using SDP current\n");
++			smb5_set_current_limit(chip, SDP_CURRENT_UA);
++			power_supply_changed(chip->chg_psy);
++			return;
++		}
+ 		rc = regmap_update_bits(chip->regmap, chip->base + CMD_APSD,
+ 					APSD_RERUN_BIT, APSD_RERUN_BIT);
+ 		schedule_delayed_work(&chip->status_change_work,
+@@ -519,6 +575,8 @@
+ 		return;
+ 	}
+ 
++	chip->apsd_reruns = 0;
++
+ 	switch (charger_type) {
+ 	case POWER_SUPPLY_USB_TYPE_CDP:
+ 		current_ua = CDP_CURRENT_UA;
+@@ -675,12 +733,22 @@
+ 	}
+ 
+ 	return IRQ_HANDLED;
++}
++
++/* tcpm finished (re)negotiating: pick up the new input current. */
++static void smb5_external_power_changed(struct power_supply *psy)
++{
++	struct smb5_chip *chip = power_supply_get_drvdata(psy);
++
++	mod_delayed_work(system_percpu_wq, &chip->status_change_work, 0);
+ }
+ 
+ static irqreturn_t smb5_handle_usb_plugin(int irq, void *data)
+ {
+ 	struct smb5_chip *chip = data;
+ 
++	chip->apsd_reruns = 0;
++
+ 	power_supply_changed(chip->chg_psy);
+ 
+ 	schedule_delayed_work(&chip->status_change_work,
+@@ -725,6 +793,7 @@
+ 	.get_property = smb5_get_property,
+ 	.set_property = smb5_set_property,
+ 	.property_is_writeable = smb5_property_is_writable,
++	.external_power_changed = smb5_external_power_changed,
+ };
+ 
+ /* Init sequence derived from vendor downstream driver */
+@@ -897,6 +966,13 @@
+ 	if (!desc->name)
+ 		return -ENOMEM;
+ 
++	/* external_power_changed() may queue it as soon as we register */
++	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
++					  smb5_status_change_work);
++	if (rc)
++		return dev_err_probe(chip->dev, rc,
++				     "Failed to init status change work\n");
++
+ 	chip->chg_psy =
+ 		devm_power_supply_register(chip->dev, desc, &supply_config);
+ 	if (IS_ERR(chip->chg_psy))
+@@ -908,12 +984,6 @@
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Failed to get battery info\n");
+ 
+-	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
+-					  smb5_status_change_work);
+-	if (rc)
+-		return dev_err_probe(chip->dev, rc,
+-				     "Failed to init status change work\n");
+-
+ 	float_voltage_uv = chip->batt_info->voltage_max_design_uv;
+ 
+ 	if (float_voltage_uv < FLOAT_VOLTAGE_MIN_UV ||
+--- a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
+@@ -929,6 +929,7 @@
+ 
+ &pm8150b_charger {
+ 	monitored-battery = <&battery>;
++	power-supplies = <&pm8150b_typec>;
+ 	status = "okay";
+ };
+ 

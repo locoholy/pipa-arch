@@ -1,0 +1,9 @@
+[Unit]
+Description=Save PMIC RTC offset periodically (timesyncd rewrites its clock file on every poll)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+
+[Install]
+WantedBy=timers.target

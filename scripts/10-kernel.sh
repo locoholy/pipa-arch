@@ -40,6 +40,9 @@ WANT=(
   TCP_CONG_ADVANCED=y TCP_CONG_BBR=m NET_SCH_FQ=m NET_SCH_FQ_CODEL=m NET_SCH_CAKE=m  # server networking
   IKCONFIG=y IKCONFIG_PROC=y                                                       # /proc/config.gz
   VIRTIO_MENU=y VIRTIO_PCI=y                                                       # QEMU smoke test (scripts/60)
+  TYPEC_DP_ALTMODE=m                                                               # USB-C DP Alt Mode (monitor via hub); =m keeps vmlinux BTF stable
+  MODULE_ALLOW_BTF_MISMATCH=y                                                      # a rebuilt vmlinux must not stop old modules (panel, wifi) from loading
+  ARM64_PSEUDO_NMI=y SOFTLOCKUP_DETECTOR=y HARDLOCKUP_DETECTOR=y                   # backtrace of a hard-locked CPU (needs irqchip.gicv3_pseudo_nmi=1)
 )
 for kv in "${WANT[@]}"; do
   case "${kv#*=}" in y) ./scripts/config --enable "${kv%=*}";; m) ./scripts/config --module "${kv%=*}";; esac

@@ -1,0 +1,16 @@
+[Unit]
+Description=Restore system time from read-only PMIC RTC + saved offset
+DefaultDependencies=no
+After=dev-rtc0.device
+Before=time-set.target systemd-timesyncd.service sysinit.target
+Wants=time-set.target
+ConditionPathExists=/var/lib/pipa-rtc/offset
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/pipa-rtc-offset restore
+ExecStop=/usr/local/bin/pipa-rtc-offset save
+
+[Install]
+WantedBy=dev-rtc0.device

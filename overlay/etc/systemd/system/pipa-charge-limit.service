@@ -1,0 +1,11 @@
+[Unit]
+Description=Battery charge limit (bypass charging above the limit in /etc/pipa-charge-limit)
+After=sysinit.target
+
+[Service]
+ExecStart=/usr/local/bin/pipa-charge-limit
+ExecStopPost=/bin/sh -c 'echo 1 > /sys/class/power_supply/pm8150b-charger/charging_enabled'
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

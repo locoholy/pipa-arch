@@ -1,0 +1,12 @@
+[Unit]
+Description=Set Bluetooth public address (pipa QCA, no bootloader BD addr)
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bt-set-addr
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

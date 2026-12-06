@@ -1,0 +1,64 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] drm/msm/dpu: bind primary and cursor planes to their own CRTC
+
+All planes advertised every CRTC in possible_crtcs. mutter then moved
+CRTC A primary plane to CRTC B in a single commit, which the atomic core
+rejects ("switching CRTC directly"): every output change (DP hotplug,
+disabling the built-in panel, login) froze the screen with endless
+"Page flip failed: Invalid argument". dpu_plane_init_common() also ignored its possible_crtcs argument and
+hardcoded 0xff. Advertise only the CRTC each
+primary/cursor plane is created for; overlays stay shareable.
+---
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -838,6 +838,7 @@
+ 	/* Create the planes, keeping track of one primary/cursor per crtc */
+ 	for (i = 0; i < catalog->sspp_count; i++) {
+ 		enum drm_plane_type type;
++		unsigned long possible_crtcs = (1UL << max_crtc_count) - 1;
+ 
+ 		if ((catalog->sspp[i].features & BIT(DPU_SSPP_CURSOR))
+ 			&& cursor_planes_idx < max_crtc_count)
+@@ -846,16 +847,29 @@
+ 			type = DRM_PLANE_TYPE_PRIMARY;
+ 		else
+ 			type = DRM_PLANE_TYPE_OVERLAY;
++
++		/*
++		 * CRTC i is created with primary_planes[i] and cursor_planes[i]
++		 * below. Advertise exactly that pairing: if a primary/cursor plane
++		 * claims every CRTC, compositors (mutter) try to move CRTC A's
++		 * primary plane to CRTC B in one commit, which the atomic core
++		 * rejects ("switching CRTC directly"), and every output change
++		 * (hotplug, enabling/disabling a display) leaves a frozen screen.
++		 */
++		if (type == DRM_PLANE_TYPE_CURSOR)
++			possible_crtcs = BIT(cursor_planes_idx);
++		else if (type == DRM_PLANE_TYPE_PRIMARY)
++			possible_crtcs = BIT(primary_planes_idx);
+ 
+ 		DPU_DEBUG("Create plane type %d with features %lx (cur %lx)\n",
+ 			  type, catalog->sspp[i].features,
+ 			  catalog->sspp[i].features & BIT(DPU_SSPP_CURSOR));
+ 
+ 		if (dpu_use_virtual_planes)
+-			plane = dpu_plane_init_virtual(dev, type, (1UL << max_crtc_count) - 1);
++			plane = dpu_plane_init_virtual(dev, type, possible_crtcs);
+ 		else
+ 			plane = dpu_plane_init(dev, catalog->sspp[i].id, type,
+-					       (1UL << max_crtc_count) - 1);
++					       possible_crtcs);
+ 		if (IS_ERR(plane)) {
+ 			DPU_ERROR("dpu_plane_init failed\n");
+ 			ret = PTR_ERR(plane);
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -1834,7 +1834,7 @@
+ 	int ret;
+ 
+ 	pdpu = drmm_universal_plane_alloc(dev, struct dpu_plane, base,
+-				0xff, &dpu_plane_funcs,
++				possible_crtcs, &dpu_plane_funcs,
+ 				format_list, num_formats,
+ 				supported_format_modifiers, type, NULL);
+ 	if (IS_ERR(pdpu))

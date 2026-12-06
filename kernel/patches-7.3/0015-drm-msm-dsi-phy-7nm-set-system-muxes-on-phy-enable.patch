@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pipa-arch <pipa-arch@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 11:12:00 +0000
+Subject: [PATCH] drm/msm/dsi/phy/7nm: enable PLL system muxes in
+ dsi_7nm_phy_enable()
+
+In dsi_7nm_phy_enable(), pll->pll_enable_cnt is initialized to 1 while
+de-asserting DIGTOP_PWRDN_B and PLL_SHUTDOWNB, but
+REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES (0x28) is not written with 0xc0.
+
+When dsi_pll_7nm_vco_prepare() subsequently calls
+dsi_pll_enable_pll_bias(), it sees pll_enable_cnt == 1 and returns early
+without programming REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES. As a result, the
+PLL locks but REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES remains 0x00 instead of
+0xc0, leaving the DSI panel glass dark despite active DPU/DSI video
+streaming (observed on SM8250 Xiaomi Pad 6 Dual-DSI DSC).
+
+Write 0xc0 to REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES alongside CMN_CTRL_0 in
+dsi_7nm_phy_enable(), matching dsi_pll_enable_pll_bias().
+---
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index 8e6a3c74d5f8..c9d4e8a21b30 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -1098,7 +1098,9 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 	data = DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
+ 	       DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
+ 	writel(data, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
++	writel(0xc0, phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
+ 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
++	ndelay(250);
+ 
+ 	/* Assert PLL core reset */
+ 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL);
+-- 
+2.47.0

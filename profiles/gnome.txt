@@ -3,4 +3,5 @@ gnome-backgrounds gnome-shell-extensions gnome-tweaks xdg-user-dirs-gtk xdg-desk
 nautilus ptyxis gnome-text-editor gnome-system-monitor gnome-disk-utility gnome-calculator
 loupe papers showtime snapshot gnome-software flatpak
 adwaita-fonts noto-fonts noto-fonts-emoji noto-fonts-cjk
-firefox gst-plugins-good gst-plugin-pipewire
+firefox gst-plugins-good gst-plugin-pipewire wl-clipboard
+libcamera libcamera-ipa pipewire-libcamera   # rear camera (ov13b10 via CAMSS, soft ISP) for Snapshot

@@ -1,0 +1,43 @@
+From: pipa-arch <pipa-arch@localhost>
+Subject: [PATCH] arm64: dts: qcom: pipa: 9 V PD sink and 3 A charge current
+
+Replaces 0012's blanket 5 V restriction with a correct sink capability list:
+the original PDO_VAR(5000, 9000, 5000) claimed up to 5 A at 5..9 V. USBIN is
+configured for 5..12 V (USBIN_ADAPTER_ALLOW_CFG = 5V_TO_12V), so request fixed
+5 V/3 A or 9 V/2 A. 3 A is the main-charger ceiling Xiaomi uses for pipa
+(thermal-mitigation table in MiCode kernel_devicetree pipa-t-oss); higher
+currents go through the bq2597x charge pump, which is not used here.
+---
+--- a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
+@@ -59,6 +59,8 @@
+ 		energy-full-design-microwatt-hours = <34300000>;
+ 		voltage-min-design-microvolt = <3400000>;
+ 		voltage-max-design-microvolt = <4370000>;
++		/* 0.34C; the switch-mode charger alone, no charge pump */
++		constant-charge-current-max-microamp = <3000000>;
+ 	};
+ 
+ 	bl_vddpos_5p5: bl-vddpos-regulator {
+@@ -958,17 +960,19 @@
+ 		self-powered;
+ 		vbus-supply = <&pm8150b_vbus>;
+ 
+-		op-sink-microwatt = <15000000>;
++		op-sink-microwatt = <18000000>;
+ 
+ 		source-pdos = <PDO_FIXED(5000, 3000,
+ 					  PDO_FIXED_DUAL_ROLE |
+ 					  PDO_FIXED_USB_COMM |
+ 					  PDO_FIXED_DATA_SWAP)>;
+ 
++		/* USBIN accepts 5..12 V (USBIN_ADAPTER_ALLOW_CFG = 5V_TO_12V) */
+ 		sink-pdos = <PDO_FIXED(5000, 3000,
+ 				       PDO_FIXED_DUAL_ROLE |
+ 				       PDO_FIXED_USB_COMM |
+-				       PDO_FIXED_DATA_SWAP)>;
++				       PDO_FIXED_DATA_SWAP)
++			     PDO_FIXED(9000, 2000, 0)>;
+ 
+ 		altmodes {
+ 			displayport {

@@ -1,0 +1,12 @@
+#!/bin/sh
+# QCA WCN on pipa boots "unconfigured": the Android bootloader normally passes the BD address,
+# U-Boot does not. Derive a stable, locally-administered address from machine-id.
+h=$(sha256sum /etc/machine-id | cut -c1-12)
+addr=$(printf "%s" "$h" | sed "s/../&:/g; s/:$//")
+addr="02${addr#??}"   # locally administered, unicast
+for i in $(seq 1 30); do
+  btmgmt info 2>/dev/null | grep -q "^hci0:\|Unconfigured" && break
+  btmgmt config 2>/dev/null | grep -q "hci0" && break
+  sleep 1
+done
+btmgmt --index 0 public-addr "$addr"
