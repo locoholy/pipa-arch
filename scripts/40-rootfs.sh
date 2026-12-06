@@ -114,7 +114,7 @@ cp -a "$R/boot/." "$E/"
 # gicv3_pseudo_nmi: NMI watchdog backtraces of hard-locked CPUs (ARM64_PSEUDO_NMI in 10-kernel.sh)
 # *lockup_panic + panic=10: a frozen kernel panics, the trace lands in ramoops (DT ramoops@b0000000,
 # read /sys/fs/pstore after reboot) and the device reboots itself instead of hanging on a stale frame
-CMDLINE="root=PARTLABEL=userdata rw rootwait clk_ignore_unused pd_ignore_unused irqchip.gicv3_pseudo_nmi=1 sysctl.kernel.panic_on_rcu_stall=1 softlockup_panic=1 hardlockup_panic=1 panic=10 quiet loglevel=3"
+CMDLINE="root=PARTLABEL=userdata rw rootwait clk_ignore_unused pd_ignore_unused irqchip.gicv3_pseudo_nmi=1 sysctl.kernel.panic_on_rcu_stall=1 softlockup_panic=1 sysctl.kernel.hardlockup_panic=1 panic=10 quiet loglevel=3"
 for p in csot tianma; do
 cat > "$E/loader/entries/arch-pipa-$p.conf" <<EOF
 title      Arch Linux ARM ($p panel)
