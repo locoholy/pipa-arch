@@ -1,0 +1,6 @@
+[Desktop Entry]
+# hidden from the app grid on pipa (developer/diagnostic tool; still runnable from a terminal)
+Type=Application
+Name=tuned-gui
+Exec=true
+NoDisplay=true
