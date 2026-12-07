@@ -1,0 +1,81 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] ASoC: qcom: sm8250: switch the port bit clock off on shutdown
+
+sm8250_snd_startup() enables the backend bit clock in the DSP
+(q6afe clock set, enable = 1), but the backend shutdown op was the plain
+qcom_snd_sdw_shutdown() and never disabled it. After the first stream
+(PipeWire probes the speaker at login) the ADSP kept the LPASS TDM clock
+running forever and never power collapsed, which kept CX and AOSS awake
+(qcom_stats aosd/cxsd stuck at 0). Disable the same clock in shutdown.
+
+Measured on pipa: before, ADSP power collapse stops right after the first
+stream and never resumes; after, ADSP keeps collapsing with PipeWire
+running, and a 40 s systemd suspend spends 39.9 s in AOSS sleep.
+
+---
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -205,6 +205,54 @@
+ 	return qcom_snd_sdw_startup(substream);
+ }
+ 
++/*
++ * startup() turns the port bit clock on in the DSP (q6afe clock set with
++ * enable = 1). Nothing turned it off again, so after the first stream the
++ * ADSP kept the LPASS interface clock running forever and never power
++ * collapsed, which in turn kept CX and AOSS out of sleep. Switch the same
++ * clock off when the backend shuts down.
++ */
++static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	int dir = SNDRV_PCM_STREAM_PLAYBACK;
++	int clk_id;
++
++	switch (cpu_dai->id) {
++	case PRIMARY_MI2S_RX:
++		clk_id = Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT;
++		break;
++	case SECONDARY_MI2S_RX:
++		clk_id = Q6AFE_LPASS_CLK_ID_SEC_MI2S_IBIT;
++		break;
++	case TERTIARY_MI2S_RX:
++		clk_id = Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT;
++		break;
++	case QUINARY_MI2S_RX:
++		clk_id = Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT;
++		break;
++	case LPI_MI2S_RX_0:
++		clk_id = Q6AFE_LPASS_CLK_ID_INT0_MI2S_IBIT;
++		break;
++	case LPI_MI2S_TX_3:
++		clk_id = Q6AFE_LPASS_CLK_ID_INT3_MI2S_IBIT;
++		dir = SNDRV_PCM_STREAM_CAPTURE;
++		break;
++	case TERTIARY_TDM_RX_0:
++		clk_id = Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT;
++		break;
++	default:
++		clk_id = -1;
++		break;
++	}
++
++	if (clk_id >= 0)
++		snd_soc_dai_set_sysclk(cpu_dai, clk_id, 0, dir);
++
++	qcom_snd_sdw_shutdown(substream);
++}
++
+ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+ 				struct snd_pcm_hw_params *params)
+ {
+@@ -239,7 +287,7 @@
+ 
+ static const struct snd_soc_ops sm8250_be_ops = {
+ 	.startup = sm8250_snd_startup,
+-	.shutdown = qcom_snd_sdw_shutdown,
++	.shutdown = sm8250_snd_shutdown,
+ 	.hw_params = sm8250_snd_hw_params,
+ 	.hw_free = sm8250_snd_hw_free,
+ 	.prepare = sm8250_snd_prepare,

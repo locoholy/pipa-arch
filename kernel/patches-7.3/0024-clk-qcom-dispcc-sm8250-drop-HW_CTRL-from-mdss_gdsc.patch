@@ -1,0 +1,31 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] clk: qcom: dispcc-sm8250: drop HW_CTRL from mdss_gdsc
+
+With HW_CTRL set, gdsc_enable() hands MDSS_GDSC to hardware control
+after every power-up, so the display RSC/hardware may collapse the
+domain on its own. Linux does not drive that state machine on this
+device. After the first screen blank (runtime suspend powers MDSS_GDSC
+off) every later wake runs with a hardware-controlled GDSC: DPU then
+logs "vblank timeout: 400000" / "wait for commit done returned -110"
+and a CPU eventually hard-locks on a DPU register access (no NMI
+response), ending in an RCU-stall panic.
+
+Measured on Xiaomi Pad 6 (pipa), blank/unblank cycles, screen redrawing:
+  HW_CTRL kept, MDSS_GDSC allowed off: 19 wakes, 14 vblank timeouts, 1 hang
+  HW_CTRL dropped:                     21 wakes,  0 vblank timeouts, 0 hangs
+
+---
+ drivers/clk/qcom/dispcc-sm8250.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/clk/qcom/dispcc-sm8250.c
++++ b/drivers/clk/qcom/dispcc-sm8250.c
+@@ -1151,7 +1151,7 @@ static struct gdsc mdss_gdsc = {
+ 		.name = "mdss_gdsc",
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
+-	.flags = HW_CTRL | RETAIN_FF_ENABLE,
++	.flags = RETAIN_FF_ENABLE,
+ };
+ 
+ static struct clk_regmap *disp_cc_sm8250_clocks[] = {

@@ -1,4 +1,4 @@
-From: pipa-arch <pipa-arch@localhost>
+From: locoholy <68823405+locoholy@users.noreply.github.com>
 Subject: [PATCH] power: supply: qcom_pm8150b: program fast-charge current from battery info
 
 FAST_CHARGE_CURRENT_CFG was never written, so charging stayed at the PMIC

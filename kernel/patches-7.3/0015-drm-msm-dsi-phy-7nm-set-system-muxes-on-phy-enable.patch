@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: pipa-arch <pipa-arch@users.noreply.github.com>
+From: locoholy <68823405+locoholy@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 11:12:00 +0000
 Subject: [PATCH] drm/msm/dsi/phy/7nm: enable PLL system muxes in
  dsi_7nm_phy_enable()

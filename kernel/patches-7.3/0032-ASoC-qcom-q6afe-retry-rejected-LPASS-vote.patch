@@ -1,0 +1,86 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] ASoC: qcom: q6afe: retry a rejected LPASS core vote instead of faking success
+
+Replaces the effect of 0009 (HACK: pretend the AFE vote did not return an
+error). Right after the audio PD comes up the DSP sometimes rejects
+AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST (status 0x16). The hack reported
+success and handed back a stale client handle, so the later devote failed
+(status 0x1). Retry up to 20 times 100 ms apart instead; in testing the
+second try succeeds. Votes and devotes are logged with their handles.
+
+---
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -1039,11 +1039,15 @@
+ 			}
+ 			break;
+ 		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+-			dev_err(afe->dev, "HACK(xiaomi-pipa): Pretending that the vote did not return an error\n");
++			/* The DSP rejected the vote: no handle follows. */
+ 			afe->result.opcode = AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
+-			afe->result.status = 0;
++			afe->result.status = res->status ? res->status : 1;
+ 			wake_up(&afe->wait);
+ 			break;
++		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
++			dev_info(afe->dev, "lpass devote blk %u: status 0x%x\n",
++				 hdr->token, res->status);
++			break;
+ 		default:
+ 			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
+ 			break;
+@@ -1924,6 +1928,8 @@
+ 	pkt->hdr.opcode = AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST;
+ 	vote_cfg->hw_block_id = hw_block_id;
+ 	vote_cfg->client_handle = client_handle;
++	dev_info(afe->dev, "lpass devote blk %u: handle %u\n",
++		 hw_block_id, client_handle);
+ 
+ 	ret = apr_send_pkt(afe->apr, pkt);
+ 	if (ret < 0)
+@@ -1939,7 +1945,7 @@
+ 	struct q6afe *afe = dev_get_drvdata(dev->parent);
+ 	struct afe_cmd_remote_lpass_core_hw_vote_request *vote_cfg;
+ 	struct apr_pkt *pkt;
+-	int ret = 0;
++	int ret = 0, try;
+ 	int pkt_size = APR_HDR_SIZE + sizeof(*vote_cfg);
+ 
+ 	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+@@ -1961,14 +1967,29 @@
+ 	strscpy(vote_cfg->client_name, client_name,
+ 			sizeof(vote_cfg->client_name));
+ 
+-	ret = afe_apr_send_pkt(afe, pkt, NULL,
+-			       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
+-	if (ret)
+-		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
+-	else
+-		*client_handle = afe->vote_result;
++	/*
++	 * Right after the audio PD comes up the DSP may reject the vote.
++	 * Retry instead of pretending it worked: a made-up handle can never
++	 * be devoted, which would keep the LPASS core voted for good.
++	 */
++	for (try = 1; try <= 20; try++) {
++		ret = afe_apr_send_pkt(afe, pkt, NULL,
++				       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
++		if (!ret)
++			break;
++		msleep(100);
++	}
++	if (ret) {
++		dev_err(afe->dev, "AFE failed to vote (%d) after %d tries\n",
++			hw_block_id, try - 1);
++		return ret;
++	}
+ 
+-	return ret;
++	*client_handle = afe->vote_result;
++	dev_info(afe->dev, "lpass vote blk %u: handle %u (try %d)\n",
++		 hw_block_id, *client_handle, try);
++
++	return 0;
+ }
+ EXPORT_SYMBOL(q6afe_vote_lpass_core_hw);
+ 

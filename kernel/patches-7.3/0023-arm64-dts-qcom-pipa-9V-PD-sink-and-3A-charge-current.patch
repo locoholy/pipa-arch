@@ -1,4 +1,4 @@
-From: pipa-arch <pipa-arch@localhost>
+From: locoholy <68823405+locoholy@users.noreply.github.com>
 Subject: [PATCH] arm64: dts: qcom: pipa: 9 V PD sink and 3 A charge current
 
 Replaces 0012's blanket 5 V restriction with a correct sink capability list:

@@ -1,4 +1,4 @@
-From: pipa-arch <pipa-arch@localhost>
+From: locoholy <68823405+locoholy@users.noreply.github.com>
 Subject: [PATCH] drm/msm/dpu: bind primary and cursor planes to their own CRTC
 
 All planes advertised every CRTC in possible_crtcs. mutter then moved

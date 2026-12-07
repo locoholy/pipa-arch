@@ -1,0 +1,37 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] arm64: dts: qcom: pipa: disable the unused crypto, cryptobam and rng
+
+No driver binds these on pipa, so fw_devlink holds sync_state() of the
+mc_virt (163d000) and aggre2 (1700000) interconnects forever: 44 nodes
+including ebi and llcc stay at the INT_MAX boot floor in both RPMh sets
+and the SoC never reaches CX/AOSS sleep. With the nodes disabled the
+interconnects sync at boot and every node drops to its real vote.
+
+---
+--- a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa-common.dtsi
+@@ -623,6 +623,24 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * No driver for these on pipa (CRYPTO_DEV_QCE depends on BROKEN, no
++ * HW_RANDOM_QCOM). Left enabled, fw_devlink keeps the mc_virt and aggre2
++ * interconnects waiting in sync_state forever, so every bus stays at the
++ * INT_MAX boot floor and the SoC can never reach CX/AOSS sleep.
++ */
++&crypto {
++	status = "disabled";
++};
++
++&cryptobam {
++	status = "disabled";
++};
++
++&rng {
++	status = "disabled";
++};
++
+ &gmu {
+ 	status = "okay";
+ };

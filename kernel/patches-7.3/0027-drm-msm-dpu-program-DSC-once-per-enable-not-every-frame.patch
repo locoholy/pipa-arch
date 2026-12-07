@@ -1,0 +1,80 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] drm/msm/dpu: program DSC once per enable, not on every frame
+
+dpu_encoder_prepare_for_kickoff() reprograms the whole DSC block (about
+60 register writes: config, rate-control thresholds, pingpong bind) and
+sets the DSC flush bit on every kickoff, although the DSC setup only
+changes on mode set. On sm8250 (DPU 6.0, video mode, CSOT panel) the
+rewrite now and then lands on the frame boundary and the DSC flush is
+never taken: CTL_FLUSH keeps BIT(22) (DSC_IDX) set, so
+wait_for_commit_done prints "vblank timeout: 400000" (that number is the
+flush register, not a time) and the commit stalls until the next one
+re-triggers the flush. The window is wider with a slow register bus,
+which is why it shows once interconnect sync_state drops the boot
+INT_MAX floors.
+
+Program DSC only after the encoder was enabled, resumed, mode-set or
+reset, like the downstream SDE driver does.
+
+Measured on Xiaomi Pad 6 (pipa), interconnect floors released by hand,
+screen on and redrawing at 10 fps:
+  before: 3 DSC flush stalls in 8.5 min (trace: vblank IRQs keep
+          arriving at 120 Hz while BIT(22) stays pending for ~110 ms)
+  after:  0 stalls in 6 min
+
+---
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -215,6 +215,7 @@
+ 
+ 	/* DSC configuration */
+ 	struct drm_dsc_config *dsc;
++	bool dsc_programmed;
+ };
+ 
+ #define to_dpu_encoder_virt(x) container_of(x, struct dpu_encoder_virt, base)
+@@ -1173,6 +1174,7 @@
+ 	}
+ 
+ 	dpu_enc = to_dpu_encoder_virt(drm_enc);
++	dpu_enc->dsc_programmed = false;
+ 	DPU_DEBUG_ENC(dpu_enc, "\n");
+ 
+ 	priv = drm_enc->dev->dev_private;
+@@ -1288,6 +1290,8 @@
+ 		return;
+ 	}
+ 
++	dpu_enc->dsc_programmed = false;
++
+ 
+ 	if (dpu_enc->disp_info.intf_type == INTF_DP &&
+ 		dpu_enc->cur_master->hw_mdptop &&
+@@ -1388,6 +1392,7 @@
+ 	struct drm_crtc_state *old_state = NULL;
+ 
+ 	dpu_enc = to_dpu_encoder_virt(drm_enc);
++	dpu_enc->dsc_programmed = false;
+ 	DPU_DEBUG_ENC(dpu_enc, "\n");
+ 
+ 	crtc = drm_atomic_get_old_crtc_for_encoder(state, drm_enc);
+@@ -2096,8 +2101,18 @@
+ 		}
+ 	}
+ 
+-	if (dpu_enc->dsc)
++	/*
++	 * The DSC setup does not change between frames. Program it only after
++	 * the encoder was (re)enabled, mode-set or reset: rewriting ~60 live
++	 * DSC registers on every kickoff races the frame boundary and can leave
++	 * the DSC flush bit pending (vblank timeout: 400000).
++	 */
++	if (needs_hw_reset)
++		dpu_enc->dsc_programmed = false;
++	if (dpu_enc->dsc && !dpu_enc->dsc_programmed) {
+ 		dpu_encoder_prep_dsc(dpu_enc, dpu_enc->dsc);
++		dpu_enc->dsc_programmed = true;
++	}
+ }
+ 
+ /**

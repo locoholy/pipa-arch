@@ -1,4 +1,4 @@
-From: pipa-arch <pipa-arch@localhost>
+From: locoholy <68823405+locoholy@users.noreply.github.com>
 Subject: [PATCH] drm/msm/dpu: pair DSC_n with PINGPONG_n on DPU < 7
 
 Before DSC 1.2 there is no DSC mux: PINGPONG_n feeds DSC_n. The RM picked

@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 # Кнопка питания как на Android:
-#   короткое нажатие — экран гаснет (блокировка), ещё раз — просыпается;
+#   короткое нажатие — блокировка, гашение экрана и сон (s2idle);
+#   повторное нажатие — пробуждение из сна на экран блокировки;
 #   удержание ≥ LONG_PRESS с — меню «Перезапуск / Выключение»;
 #   питание + громкость вниз (в любом порядке) — снимок экрана.
-# Сон системы не используется: suspend.target на планшете замаскирован.
 # Читает /dev/input напрямую (пользователь в группе input).
 import os, struct, sys, time, subprocess
 import gi
@@ -11,6 +11,8 @@ gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
 
 LONG_PRESS = 0.8          # с
+WAKE_DEBOUNCE = 1.2       # с: игнорировать KEY_POWER сразу после выхода из сна
+SUSPEND_DELAY_MS = 350    # мс: дать экрану блокировки зафиксироваться до suspend
 KEY_POWER = 116
 KEY_VOLUMEDOWN = 114
 EV_KEY = 1
@@ -34,6 +36,7 @@ def find_device(part, required=True):
 
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 
 
 def power_save(mode=None):
@@ -60,13 +63,12 @@ def screensaver(method, args=None):
         print('screensaver:', e.message, flush=True)
 
 
-state = {'blanked': False, 'on_since': None, 'down_at': None, 'timer': 0, 'long': False,
-         'vol_down': False, 'combo': False}
+state = {'blanked': False, 'on_since': None, 'down_at': None, 'timer': 0,
+         'suspend_timer': 0, 'long': False, 'vol_down': False, 'combo': False,
+         'woke_at': 0.0}
 
 
 def screenshot():
-    # Shift+PrtSc нажимает расширение deckvoice@pipa: у оболочки есть виртуальная
-    # клавиатура, а org.gnome.Shell.Screenshot чужим процессам закрыт.
     try:
         bus.call_sync('dev.deckvoice.Shell', '/dev/deckvoice/Shell', 'dev.deckvoice.Shell',
                       'Screenshot', None, None, Gio.DBusCallFlags.NONE, 2000, None)
@@ -82,17 +84,51 @@ def start_combo():
     screenshot()
 
 
+def do_suspend():
+    state['suspend_timer'] = 0
+    if not state['blanked']:
+        return GLib.SOURCE_REMOVE
+    try:
+        sys_bus.call_sync('org.freedesktop.login1', '/org/freedesktop/login1',
+                          'org.freedesktop.login1.Manager', 'Suspend',
+                          GLib.Variant('(b)', (False,)), None,
+                          Gio.DBusCallFlags.NONE, 5000, None)
+    except GLib.Error as e:
+        print('suspend:', e.message, flush=True)
+    return GLib.SOURCE_REMOVE
+
+
 def blank():
     screensaver('Lock')
     power_save(3)
     state['blanked'] = True
     state['on_since'] = None
+    if state['suspend_timer']:
+        GLib.source_remove(state['suspend_timer'])
+    state['suspend_timer'] = GLib.timeout_add(SUSPEND_DELAY_MS, do_suspend)
 
 
 def wake():
-    power_save(0)
-    screensaver('SimulateUserActivity')
+    if state['suspend_timer']:
+        GLib.source_remove(state['suspend_timer'])
+        state['suspend_timer'] = 0
+    try:
+        power_save(0)
+    except GLib.Error as e:
+        print('wake:', e.message, flush=True)
     state['blanked'] = False
+
+
+def on_prepare_for_sleep(conn, sender, path, iface, signal, params):
+    sleeping = params.unpack()[0]
+    if not sleeping:
+        # Только что вышли из сна: зажигаем экран и гасим дребезг кнопки пробуждения.
+        state['woke_at'] = time.monotonic()
+        state['down_at'] = None
+        if state['timer']:
+            GLib.source_remove(state['timer'])
+            state['timer'] = 0
+        wake()
 
 
 def on_long():
@@ -105,7 +141,6 @@ def on_long():
 
 
 def poll():
-    # Экран разбудили не кнопкой (тачем, уведомлением) — забываем, что гасили.
     if state['blanked']:
         if power_save() == 0:
             if state['on_since'] is None:
@@ -123,14 +158,14 @@ def on_event(fd, cond):
         _, _, typ, code, val = struct.unpack(EVFMT, data[i:i + EVSIZE])
         if typ != EV_KEY or code != KEY_POWER or val == 2:
             continue
+        if time.monotonic() - state['woke_at'] < WAKE_DEBOUNCE:
+            continue
         if val == 1:
             if state['vol_down']:
                 state['down_at'] = time.monotonic()
                 start_combo()
                 continue
             state['combo'] = False
-            # Решение «гасить или будить» принимаем по состоянию на момент нажатия:
-            # Mutter может сам зажечь экран от этого же нажатия.
             state['was_off'] = state['blanked'] or power_save() != 0
             state['down_at'] = time.monotonic()
             state['long'] = False
@@ -155,11 +190,14 @@ def on_volume(fd, cond):
         if typ != EV_KEY or code != KEY_VOLUMEDOWN or val == 2:
             continue
         state['vol_down'] = val == 1
-        # Громкость нажали, пока держат питание — тоже снимок.
         if val == 1 and state['down_at'] is not None and not state['long'] and not state['combo']:
             start_combo()
     return GLib.SOURCE_CONTINUE
 
+
+sys_bus.signal_subscribe('org.freedesktop.login1', 'org.freedesktop.login1.Manager',
+                         'PrepareForSleep', '/org/freedesktop/login1', None,
+                         Gio.DBusSignalFlags.NONE, on_prepare_for_sleep)
 
 dev = find_device('pwrkey')
 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)

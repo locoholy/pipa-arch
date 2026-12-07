@@ -1,4 +1,4 @@
-From: pipa-arch <pipa-arch@localhost>
+From: locoholy <68823405+locoholy@users.noreply.github.com>
 Subject: [PATCH] arm64: dts: qcom: sm8250-xiaomi-pipa: enable DisplayPort
 
 The DP controller is wired to the USB-C QMP combo PHY (mdss_dp_out ->

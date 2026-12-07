@@ -1,0 +1,48 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] drm/msm/a6xx: bind a no-op driver to the GMU device
+
+The GPU driver drives the GMU through of_find_device_by_node() and never
+binds a driver to the GMU platform device. fw_devlink then never marks its
+supplier links active, so gcc-sm8250 and sm8250-gpucc stay in
+"sync_state() pending due to 3d6a000.gmu" and keep every boot-time clock
+and GDSC vote. A no-op driver makes the links active. Idea from
+inumineq/linux-omarchy-mobile bd566b604; builtin_platform_driver because
+DRM_MSM is built in here.
+
+---
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -2505,3 +2505,33 @@
+ 
+ 	return ret;
+ }
++
++/*
++ * The GMU is its own platform device, but nothing binds a driver to it: the
++ * GPU driver finds it with of_find_device_by_node() and drives it directly.
++ * fw_devlink then never marks the GMU supplier links active, so gcc and
++ * gpucc wait forever in sync_state ("pending due to 3d6a000.gmu") and keep
++ * every boot-time clock and GDSC vote. Bind a no-op driver so the links
++ * become active; all GMU handling stays with the GPU driver.
++ */
++static int adreno_gmu_stub_probe(struct platform_device *pdev)
++{
++	return 0;
++}
++
++static const struct of_device_id adreno_gmu_stub_match[] = {
++	{ .compatible = "qcom,adreno-gmu" },
++	{ .compatible = "qcom,adreno-gmu-wrapper" },
++	{ .compatible = "qcom,adreno-rgmu" },
++	{ }
++};
++
++static struct platform_driver adreno_gmu_stub_driver = {
++	.probe = adreno_gmu_stub_probe,
++	.driver = {
++		.name = "adreno-gmu",
++		.of_match_table = adreno_gmu_stub_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(adreno_gmu_stub_driver);

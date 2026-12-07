@@ -1,4 +1,4 @@
-From: pipa-arch <pipa-arch@localhost>
+From: locoholy <68823405+locoholy@users.noreply.github.com>
 Subject: [PATCH] power: supply: qcom_pm8150b: take input current from Type-C/PD
 
 BC1.2 detection never completes when the tablet is USB host behind a

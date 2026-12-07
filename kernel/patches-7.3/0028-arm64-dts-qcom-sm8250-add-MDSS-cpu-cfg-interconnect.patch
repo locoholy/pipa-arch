@@ -1,0 +1,32 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] arm64: dts: qcom: sm8250: add the MDSS cpu-cfg interconnect path
+
+msm_mdss already votes the register bus ("cpu-cfg", 76800 kBps for
+sm8250), but sm8250.dtsi never described the path, so nothing held
+qhs_display_cfg once interconnect sync_state released the boot floors.
+Same change as on the newer Qualcomm SoCs.
+
+---
+--- a/arch/arm64/boot/dts/qcom/sm8250.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+@@ -12,6 +12,7 @@
+ #include <dt-bindings/dma/qcom-gpi.h>
+ #include <dt-bindings/firmware/qcom,scm.h>
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interconnect/qcom,icc.h>
+ #include <dt-bindings/interconnect/qcom,osm-l3.h>
+ #include <dt-bindings/interconnect/qcom,sm8250.h>
+ #include <dt-bindings/mailbox/qcom-ipcc.h>
+@@ -4689,8 +4690,10 @@
+ 			reg-names = "mdss";
+ 
+ 			interconnects = <&mmss_noc MASTER_MDP_PORT0 0 &mc_virt SLAVE_EBI_CH0 0>,
+-					<&mmss_noc MASTER_MDP_PORT1 0 &mc_virt SLAVE_EBI_CH0 0>;
+-			interconnect-names = "mdp0-mem", "mdp1-mem";
++					<&mmss_noc MASTER_MDP_PORT1 0 &mc_virt SLAVE_EBI_CH0 0>,
++					<&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ACTIVE_ONLY
++					 &config_noc SLAVE_DISPLAY_CFG QCOM_ICC_TAG_ACTIVE_ONLY>;
++			interconnect-names = "mdp0-mem", "mdp1-mem", "cpu-cfg";
+ 
+ 			power-domains = <&dispcc MDSS_GDSC>;
+ 
