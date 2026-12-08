@@ -2,7 +2,7 @@
 # Build mainline kernel + Nura (ex-postmarketOS) pipa patches. Runs INSIDE pipa-builder.
 # /work = case-sensitive docker volume, /proj = project dir (bind mount), /out = outputs
 set -euo pipefail
-KVER="${KVER:-7.3.6}"
+KVER="${KVER:-7.3.8}"
 J="$(nproc)"
 cd /work
 exec 9>/work/.kernel.lock; flock -n 9 || { echo "another kernel build is running"; exit 9; }

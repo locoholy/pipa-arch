@@ -86,10 +86,10 @@ arch-chroot "$R" /bin/bash -euo pipefail -c "
   echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel && chmod 440 /etc/sudoers.d/10-wheel
   getent group docker >/dev/null && usermod -aG docker $PIPA_USER || true
   systemctl enable $SERVICES
-  systemctl --global enable pipa-powerkey.service
+  systemctl --global enable pipa-powerkey.service pipa-orient-watch.service
   chown $PIPA_USER: /etc/pipa-charge-limit   # written by the quick-settings toggle (pipa-charge-limit@pipa)
-  # s2idle resume is not reliable on pipa yet: no system sleep, the power key only blanks the screen
-  systemctl mask suspend.target hibernate.target hybrid-sleep.target sleep.target
+  # s2idle is the only sleep state; hibernate needs swap on disk, which the image does not have
+  systemctl mask hibernate.target hybrid-sleep.target
   command -v dconf >/dev/null && dconf update || true
   mkinitcpio -p linux-pipa
 "

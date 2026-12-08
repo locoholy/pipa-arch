@@ -1,7 +1,7 @@
 # Arch Linux ARM for Xiaomi Pad 6 (pipa)
 
 A reproducible build kit for running plain Arch Linux ARM on the Xiaomi Pad 6 (Snapdragon 870, SM8250).
-Stable kernel.org kernel (7.3.6) plus device patches, mainline U-Boot as UEFI, systemd-boot, and an
+Stable kernel.org kernel (7.3.8) plus device patches, mainline U-Boot as UEFI, systemd-boot, and an
 ordinary Arch userspace. Pick a desktop: `gnome`, `plasma` or `tty`.
 
 Everything builds from source on an Apple Silicon Mac (or any aarch64/x86 host with Docker) inside an
@@ -42,6 +42,12 @@ Not working: front camera.
 
 Patches in [`kernel/patches-7.3`](kernel/patches-7.3), each with its reasoning in the commit message:
 
+- **Random hard lockups fixed.** Under memory pressure (a few browser windows) CPU cores froze so
+  hard that not even a pseudo-NMI got through, with nothing in the logs. Cause: the 8 MiB ADSP FastRPC
+  remote heap in `sm8250.dtsi` is a reusable CMA pool, but `fastrpc` hands the whole region to the
+  ADSP through the hypervisor at probe. Linux kept giving those pages to ordinary processes, and the
+  first CPU access to one hung the core. The region is now `no-map` (patch 0035). The MMNOC TBU power
+  domains are also kept on, so SMMU TLB syncs never wait on a powered-off TBU (0034).
 - **Display.** DSC programmed once per enable instead of every frame (fixes `vblank timeout` stalls),
   DSI PHY power-up fixes, DSC/pingpong pairing, plane and CRTC fixes, DP alt mode enabled.
 - **Deep sleep.** CPU memory votes active-only, MDSS register bus vote, camera and display clock
@@ -57,7 +63,7 @@ Patches in [`kernel/patches-7.3`](kernel/patches-7.3), each with its reasoning i
 ```sh
 docker import dl/ArchLinuxARM-aarch64-latest.tar.gz alarm-raw:latest   # verify the .sig first
 docker build -t pipa-builder -f builder.Dockerfile .
-./run.sh 10-kernel                # KVER=7.3.6 by default
+./run.sh 10-kernel                # KVER=7.3.8 by default
 ./run.sh 20-uboot
 ./run.sh 30-packages
 ./run.sh 40-rootfs PROFILE=gnome EXTRA_PKGS="docker docker-compose base-devel" TZ_=Europe/Berlin

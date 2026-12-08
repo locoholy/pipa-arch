@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Watch net.hadess.SensorProxy on system D-Bus; whenever it appears with
+HasAccelerometer=true (after boot, sleep, or SLPI recovery), toggle GNOME
+orientation-lock true->false (only if auto-rotate is enabled) so mutter
+freshly calls ClaimAccelerometer()."""
+import subprocess
+import time
+from gi.repository import Gio, GLib
+
+SCHEMA = "org.gnome.settings-daemon.peripherals.touchscreen"
+KEY = "orientation-lock"
+pending_id = None
+
+def get_has_accel(conn):
+    try:
+        res = conn.call_sync(
+            "net.hadess.SensorProxy",
+            "/net/hadess/SensorProxy",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            GLib.Variant("(ss)", ("net.hadess.SensorProxy", "HasAccelerometer")),
+            GLib.VariantType("(v)"),
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        return bool(res.unpack()[0])
+    except Exception:
+        return False
+
+def do_reclaim(conn):
+    global pending_id
+    pending_id = None
+    if not get_has_accel(conn):
+        return False
+    cur = subprocess.run(
+        ["gsettings", "get", SCHEMA, KEY],
+        capture_output=True, text=True
+    ).stdout.strip()
+    if cur == "false":
+        subprocess.run(["gsettings", "set", SCHEMA, KEY, "true"], check=False)
+        time.sleep(0.25)
+        subprocess.run(["gsettings", "set", SCHEMA, KEY, "false"], check=False)
+        print("pipa-orient-watch: reclaimed accelerometer in mutter (toggled orientation-lock)", flush=True)
+    else:
+        print(f"pipa-orient-watch: skipped (orientation-lock={cur})", flush=True)
+    return False
+
+def schedule_reclaim(conn, delay_ms=1500):
+    global pending_id
+    if pending_id is not None:
+        GLib.source_remove(pending_id)
+    pending_id = GLib.timeout_add(delay_ms, do_reclaim, conn)
+
+def on_name_owner_changed(conn, sender, path, iface, signal, params):
+    name, old_owner, new_owner = params.unpack()
+    if name == "net.hadess.SensorProxy" and new_owner:
+        print(f"pipa-orient-watch: SensorProxy appeared ({new_owner}), scheduling reclaim", flush=True)
+        schedule_reclaim(conn, 1500)
+
+def main():
+    conn = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    conn.signal_subscribe(
+        "org.freedesktop.DBus",
+        "org.freedesktop.DBus",
+        "NameOwnerChanged",
+        "/org/freedesktop/DBus",
+        "net.hadess.SensorProxy",
+        Gio.DBusSignalFlags.NONE,
+        on_name_owner_changed,
+    )
+    # Also reclaim once on login if SensorProxy is already running
+    if get_has_accel(conn):
+        print("pipa-orient-watch: SensorProxy already active at startup, scheduling reclaim", flush=True)
+        schedule_reclaim(conn, 1500)
+    GLib.MainLoop().run()
+
+if __name__ == "__main__":
+    main()

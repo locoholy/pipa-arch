@@ -1,0 +1,56 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Subject: [PATCH] clk: qcom: gcc-sm8250: keep MMNOC MMU TBU GDSCs always on
+
+Once gcc-sm8250 completes sync_state() (unblocked by binding the GMU
+stub driver), genpd powers off hlos1_vote_mmnoc_mmu_tbu_{hf0,hf1,sf0,sf1}_gdsc
+because no DT consumer references them directly.
+
+When apps_smmu / adreno_smmu later runs arm_smmu_tlb_inv_range_s1() ->
+qcom_smmu_tlb_sync(), the TLB invalidation handshake against a powered-off
+MMNOC TBU stalls the AXI bus and freezes the executing CPU core so hard
+that even GICv3 Pseudo-NMI cannot interrupt it (observed in hang-1129,
+hang-1236, hang-1836, and hang-2100 on Xiaomi Pad 6).
+
+Mark all four HLOS1 MMNOC MMU TBU GDSC votes ALWAYS_ON so sync_state()
+keeps them enabled. They are standalone GCC vote bits with no RPMh parent
+domain, so they do not block CXSD/AOSD sleep.
+
+---
+--- a/drivers/clk/qcom/gcc-sm8250.c
++++ b/drivers/clk/qcom/gcc-sm8250.c
+@@ -3283,7 +3283,7 @@ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_hf0_gdsc = {
+ 		.name = "hlos1_vote_mmnoc_mmu_tbu_hf0_gdsc",
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
+-	.flags = VOTABLE,
++	.flags = VOTABLE | ALWAYS_ON,
+ };
+ 
+ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_hf1_gdsc = {
+@@ -3292,7 +3292,7 @@ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_hf1_gdsc = {
+ 		.name = "hlos1_vote_mmnoc_mmu_tbu_hf1_gdsc",
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
+-	.flags = VOTABLE,
++	.flags = VOTABLE | ALWAYS_ON,
+ };
+ 
+ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_sf0_gdsc = {
+@@ -3301,7 +3301,7 @@ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_sf0_gdsc = {
+ 		.name = "hlos1_vote_mmnoc_mmu_tbu_sf0_gdsc",
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
+-	.flags = VOTABLE,
++	.flags = VOTABLE | ALWAYS_ON,
+ };
+ 
+ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_sf1_gdsc = {
+@@ -3310,7 +3310,7 @@ static struct gdsc hlos1_vote_mmnoc_mmu_tbu_sf1_gdsc = {
+ 		.name = "hlos1_vote_mmnoc_mmu_tbu_sf1_gdsc",
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
+-	.flags = VOTABLE,
++	.flags = VOTABLE | ALWAYS_ON,
+ };
+ 
+ static struct clk_regmap *gcc_sm8250_clocks[] = {

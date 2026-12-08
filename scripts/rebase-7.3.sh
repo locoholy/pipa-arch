@@ -9,7 +9,7 @@ KVER="${KVER:-7.3.6}"
 P=/proj/kernel/patches
 cd /work && rm -rf rebase && mkdir rebase && cd rebase
 tar xf "/work/linux-$KVER.tar.xz" && cd "linux-$KVER"
-git init -q && git config user.name "pipa-arch" && git config user.email "pipa-arch@localhost"
+git init -q && git config user.name "locoholy" && git config user.email "68823405+locoholy@users.noreply.github.com"
 git add -A >/dev/null && git commit -qm "v$KVER"
 
 am() {
