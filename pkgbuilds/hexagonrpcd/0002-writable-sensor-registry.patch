@@ -1,0 +1,546 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 20:35:00 +0500
+Subject: [PATCH] hexagonrpcd: support confined writable sensor registry
+
+When HEXAGONRPCD_WRITABLE_REGISTRY is set, map /mnt/vendor/persist/sensors/registry
+(and /persist/sensors/registry) to that directory and implement apps_std write
+operations (fopen, fopen_with_env write modes, fwrite, fsync, fremove, ftrunc,
+frename) strictly confined within that directory (no '..' traversal escape).
+Also raise the listener inbufs size from 256B to 64KB so fwrite payloads fit,
+and disambiguate apps_std method 31 by scalar counts (0x1f020100 -> stat,
+0x1f030000 -> frename).
+---
+diff -ruN hexagonrpcd.orig/apps_std.c hexagonrpcd/apps_std.c
+--- a/hexagonrpcd/apps_std.c	2026-08-13 19:48:55
++++ b/hexagonrpcd/apps_std.c	2026-12-08 20:41:19
+@@ -20,6 +20,9 @@
+  */
+ 
+ #include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdlib.h>
+ #include <stdio.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -39,6 +42,323 @@
+ 	struct hexagonfs_fd *fds[HEXAGONFS_MAX_FD];
+ };
+ 
++
++static const char *get_writable_reg_root(void)
++{
++	const char *env = getenv("HEXAGONRPCD_WRITABLE_REGISTRY");
++
++	if (env == NULL || env[0] == '\0')
++		return NULL;
++	return env;
++}
++
++/*
++ * Resolve a virtual path under /mnt/vendor/persist/sensors/registry/ or
++ * /persist/sensors/registry/ into a physical path strictly inside
++ * HEXAGONRPCD_WRITABLE_REGISTRY. Rejects any '..' escape outside the root.
++ */
++static int resolve_writable_path(const char *vpath, char *out, size_t out_sz)
++{
++	static const char *const prefixes[] = {
++		"/mnt/vendor/persist/sensors/registry/",
++		"/persist/sensors/registry/",
++	};
++	const char *root = get_writable_reg_root();
++	const char *rel = NULL;
++	const char *parts[64];
++	size_t part_lens[64];
++	size_t depth = 0;
++	const char *p;
++	size_t pos;
++	size_t i;
++
++	if (root == NULL || vpath == NULL)
++		return -EACCES;
++
++	for (i = 0; i < 2; i++) {
++		size_t plen = strlen(prefixes[i]);
++		if (strncmp(vpath, prefixes[i], plen) == 0) {
++			rel = vpath + plen;
++			break;
++		}
++	}
++	if (rel == NULL)
++		return -EACCES;
++
++	p = rel;
++	while (*p != '\0') {
++		const char *end;
++		size_t len;
++
++		while (*p == '/')
++			p++;
++		if (*p == '\0')
++			break;
++		end = strchr(p, '/');
++		len = end ? (size_t)(end - p) : strlen(p);
++
++		if (len == 1 && p[0] == '.') {
++			/* ignore */
++		} else if (len == 2 && p[0] == '.' && p[1] == '.') {
++			if (depth == 0)
++				return -EACCES;
++			depth--;
++		} else {
++			if (depth >= 64)
++				return -ENAMETOOLONG;
++			parts[depth] = p;
++			part_lens[depth] = len;
++			depth++;
++		}
++		p += len;
++	}
++
++	if (depth == 0)
++		return -EACCES;
++
++	pos = (size_t)snprintf(out, out_sz, "%s", root);
++	if (pos >= out_sz)
++		return -ENAMETOOLONG;
++
++	for (i = 0; i < depth; i++) {
++		if (pos + 1 + part_lens[i] >= out_sz)
++			return -ENAMETOOLONG;
++		out[pos++] = '/';
++		memcpy(out + pos, parts[i], part_lens[i]);
++		pos += part_lens[i];
++	}
++	out[pos] = '\0';
++	return 0;
++}
++
++static void rw_close(void *fd_data)
++{
++	int fd = (int)(intptr_t)fd_data;
++
++	if (fd >= 0)
++		close(fd);
++}
++
++static ssize_t rw_read(struct hexagonfs_fd *hfd, size_t size, void *ptr)
++{
++	ssize_t ret = read((int)(intptr_t)hfd->data, ptr, size);
++
++	return ret < 0 ? -errno : ret;
++}
++
++static int rw_stat(struct hexagonfs_fd *hfd, struct stat *stats)
++{
++	if (fstat((int)(intptr_t)hfd->data, stats) < 0)
++		return -errno;
++	return 0;
++}
++
++static int rw_seek(struct hexagonfs_fd *hfd, off_t off, int whence)
++{
++	if (lseek((int)(intptr_t)hfd->data, off, whence) == (off_t)-1)
++		return -errno;
++	return 0;
++}
++
++static struct hexagonfs_file_ops rw_file_ops = {
++	.close = rw_close,
++	.read = rw_read,
++	.stat = rw_stat,
++	.seek = rw_seek,
++};
++
++static int open_writable_fd(struct apps_std_ctx *ctx, const char *vpath, const char *mode)
++{
++	char phys[PATH_MAX];
++	int flags, real_fd, slot;
++	struct hexagonfs_fd *hfd;
++
++	if (resolve_writable_path(vpath, phys, sizeof(phys)) != 0)
++		return -EACCES;
++
++	if (mode[0] == 'w')
++		flags = O_RDWR | O_CREAT | O_TRUNC;
++	else if (mode[0] == 'a')
++		flags = O_RDWR | O_CREAT | O_APPEND;
++	else
++		flags = O_RDWR;
++
++	real_fd = open(phys, flags, 0644);
++	if (real_fd < 0)
++		return -errno;
++
++	for (slot = 0; slot < HEXAGONFS_MAX_FD; slot++) {
++		if (ctx->fds[slot] == NULL)
++			break;
++	}
++	if (slot == HEXAGONFS_MAX_FD) {
++		close(real_fd);
++		return -EMFILE;
++	}
++
++	hfd = calloc(1, sizeof(*hfd));
++	if (hfd == NULL) {
++		close(real_fd);
++		return -ENOMEM;
++	}
++
++	hfd->is_assigned = true;
++	hfd->up = NULL;
++	hfd->ops = &rw_file_ops;
++	hfd->data = (void *)(intptr_t)real_fd;
++	ctx->fds[slot] = hfd;
++	return slot;
++}
++
++static uint32_t apps_std_fopen(void *data,
++			       const struct fastrpc_io_buffer *inbufs,
++			       struct fastrpc_io_buffer *outbufs)
++{
++	struct apps_std_ctx *ctx = data;
++	uint32_t *out = outbufs[0].p;
++	const char *name = inbufs[1].p;
++	const char *mode = inbufs[2].p;
++	int fd;
++
++	if (name[inbufs[1].s - 1] != 0 || mode[inbufs[2].s - 1] != 0)
++		return AEE_EBADPARM;
++
++	if (mode[0] == 'w' || mode[0] == 'a' || strchr(mode, '+') != NULL) {
++		fd = open_writable_fd(ctx, name, mode);
++		if (fd < 0) {
++			fprintf(stderr, "Tried to open %s for writing (%s)\n",
++				name, strerror(-fd));
++			return fd == -EACCES ? AEE_EUNSUPPORTED : AEE_EFAILED;
++		}
++		*out = fd;
++		return 0;
++	}
++
++	fd = hexagonfs_openat(ctx->fds, ctx->rootfd, ctx->adsp_library_dirfd, name);
++	if (fd < 0) {
++		fprintf(stderr, "Could not open %s: %s\n", name, strerror(-fd));
++		return AEE_EFAILED;
++	}
++	*out = fd;
++	return 0;
++}
++
++static uint32_t apps_std_fwrite(void *data,
++				const struct fastrpc_io_buffer *inbufs,
++				struct fastrpc_io_buffer *outbufs)
++{
++	struct apps_std_ctx *ctx = data;
++	const struct {
++		uint32_t fd;
++		uint32_t buf_size;
++	} *first_in = inbufs[0].p;
++	struct {
++		uint32_t written;
++		uint32_t is_eof;
++	} *first_out = outbufs[0].p;
++	ssize_t ret;
++
++	if (first_in->fd >= HEXAGONFS_MAX_FD ||
++	    ctx->fds[first_in->fd] == NULL ||
++	    ctx->fds[first_in->fd]->ops != &rw_file_ops)
++		return AEE_EUNSUPPORTED;
++
++	ret = write((int)(intptr_t)ctx->fds[first_in->fd]->data,
++		    inbufs[1].p, first_in->buf_size);
++	if (ret < 0) {
++		fprintf(stderr, "Could not write file: %s\n", strerror(errno));
++		return AEE_EFAILED;
++	}
++
++	first_out->written = (uint32_t)ret;
++	first_out->is_eof = 0;
++	return 0;
++}
++
++static uint32_t apps_std_fsync(void *data,
++			       const struct fastrpc_io_buffer *inbufs,
++			       struct fastrpc_io_buffer *outbufs)
++{
++	struct apps_std_ctx *ctx = data;
++	const uint32_t *fd = inbufs[0].p;
++	(void)outbufs;
++
++	if (*fd < HEXAGONFS_MAX_FD && ctx->fds[*fd] != NULL &&
++	    ctx->fds[*fd]->ops == &rw_file_ops) {
++		if (fsync((int)(intptr_t)ctx->fds[*fd]->data) < 0)
++			return AEE_EFAILED;
++	}
++	return 0;
++}
++
++static uint32_t apps_std_fremove(void *data,
++				 const struct fastrpc_io_buffer *inbufs,
++				 struct fastrpc_io_buffer *outbufs)
++{
++	const char *name = inbufs[1].p;
++	char phys[PATH_MAX];
++	(void)data;
++	(void)outbufs;
++
++	if (name[inbufs[1].s - 1] != 0)
++		return AEE_EBADPARM;
++
++	if (resolve_writable_path(name, phys, sizeof(phys)) != 0)
++		return AEE_EUNSUPPORTED;
++
++	if (unlink(phys) < 0 && errno != ENOENT)
++		return AEE_EFAILED;
++	return 0;
++}
++
++static uint32_t apps_std_ftrunc(void *data,
++				const struct fastrpc_io_buffer *inbufs,
++				struct fastrpc_io_buffer *outbufs)
++{
++	struct apps_std_ctx *ctx = data;
++	const struct {
++		uint32_t fd;
++		uint32_t offset;
++	} *first_in = inbufs[0].p;
++	(void)outbufs;
++
++	if (first_in->fd >= HEXAGONFS_MAX_FD ||
++	    ctx->fds[first_in->fd] == NULL ||
++	    ctx->fds[first_in->fd]->ops != &rw_file_ops)
++		return AEE_EUNSUPPORTED;
++
++	if (ftruncate((int)(intptr_t)ctx->fds[first_in->fd]->data,
++		      first_in->offset) < 0)
++		return AEE_EFAILED;
++	return 0;
++}
++
++static uint32_t apps_std_frename(void *data,
++				 const struct fastrpc_io_buffer *inbufs,
++				 struct fastrpc_io_buffer *outbufs)
++{
++	const char *oldname = inbufs[1].p;
++	const char *newname = inbufs[2].p;
++	char old_phys[PATH_MAX];
++	char new_phys[PATH_MAX];
++	(void)data;
++	(void)outbufs;
++
++	if (oldname[inbufs[1].s - 1] != 0 || newname[inbufs[2].s - 1] != 0)
++		return AEE_EBADPARM;
++
++	if (resolve_writable_path(oldname, old_phys, sizeof(old_phys)) != 0 ||
++	    resolve_writable_path(newname, new_phys, sizeof(new_phys)) != 0)
++		return AEE_EUNSUPPORTED;
++
++	if (rename(old_phys, new_phys) < 0) {
++		fprintf(stderr, "Could not rename %s -> %s: %s\n",
++			oldname, newname, strerror(errno));
++		return AEE_EFAILED;
++	}
++	return 0;
++}
++
+ static const int apps_std_whence_table[] = {
+ 	SEEK_SET,
+ 	SEEK_CUR,
+@@ -166,10 +486,15 @@
+ 		return AEE_EBADPARM;
+ 
+ 	rw_mode = ((const char *) inbufs[4].p)[0];
+-	if (rw_mode == 'w' || rw_mode == 'a') {
+-		fprintf(stderr, "Tried to open %s for writing\n",
+-				(const char *) inbufs[3].p);
+-		return AEE_EUNSUPPORTED;
++	if (rw_mode == 'w' || rw_mode == 'a' || strchr(inbufs[4].p, '+') != NULL) {
++		fd = open_writable_fd(ctx, inbufs[3].p, inbufs[4].p);
++		if (fd < 0) {
++			fprintf(stderr, "Tried to open %s for writing\n",
++					(const char *) inbufs[3].p);
++			return fd == -EACCES ? AEE_EUNSUPPORTED : AEE_EFAILED;
++		}
++		*out = fd;
++		return 0;
+ 	}
+ 
+ 	if (!strcmp(inbufs[1].p, "ADSP_LIBRARY_PATH")) {
+@@ -406,8 +731,11 @@
+ }
+ 
+ static const struct fastrpc_function_impl apps_std_procs[] = {
++	{
++		.def = &apps_std_fopen_def,
++		.impl = apps_std_fopen,
++	},
+ 	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
+ 	{
+ 		.def = &apps_std_fflush_def,
+ 		.impl = apps_std_fflush,
+@@ -420,10 +748,13 @@
+ 		.def = &apps_std_fread_def,
+ 		.impl = apps_std_fread,
+ 	},
++	{
++		.def = &apps_std_fwrite_def,
++		.impl = apps_std_fwrite,
++	},
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
+ 	{
+ 		.def = &apps_std_fseek_def,
+ 		.impl = apps_std_fseek,
+@@ -444,9 +775,15 @@
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
++	{
++		.def = &apps_std_fsync_def,
++		.impl = apps_std_fsync,
++	},
++	{
++		.def = &apps_std_fremove_def,
++		.impl = apps_std_fremove,
++	},
+ 	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
+ 	{
+ 		.def = &apps_std_opendir_def,
+ 		.impl = apps_std_opendir,
+@@ -465,10 +802,18 @@
+ 		.def = &apps_std_stat_def,
+ 		.impl = apps_std_stat,
+ 	},
++	{
++		.def = &apps_std_ftrunc_def,
++		.impl = apps_std_ftrunc,
++	},
++	{
++		.def = &apps_std_frename_def,
++		.impl = apps_std_frename,
++	},
+ };
+ 
+ const struct fastrpc_interface apps_std_interface = {
+ 	.name = "apps_std",
+-	.n_procs = 32,
++	.n_procs = 34,
+ 	.procs = apps_std_procs,
+ };
+diff -ruN hexagonrpcd.orig/interfaces/apps_std.def hexagonrpcd/interfaces/apps_std.def
+--- a/hexagonrpcd/interfaces/apps_std.def	2026-08-13 19:48:55
++++ b/hexagonrpcd/interfaces/apps_std.def	2026-12-08 20:41:19
+@@ -24,15 +24,21 @@
+ 
+ #include <libhexagonrpc/interface.h>
+ 
++HEXAGONRPC_DEFINE_REMOTE_METHOD(0, apps_std_fopen, 0, 2, 1, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(1, apps_std_freopen, 1, 0, 1, 1)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(2, apps_std_fflush, 8, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(3, apps_std_fclose, 1, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(4, apps_std_fread, 1, 0, 2, 1)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(5, apps_std_fwrite, 1, 1, 2, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(9, apps_std_fseek, 3, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(19, apps_std_fopen_with_env, 0, 4, 1, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(23, apps_std_fsync, 1, 0, 0, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(24, apps_std_fremove, 0, 1, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(26, apps_std_opendir, 0, 1, 2, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(27, apps_std_closedir, 2, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(28, apps_std_readdir, 2, 0, 66, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(31, apps_std_stat, 1, 1, 24, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(32, apps_std_ftrunc, 2, 0, 0, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(33, apps_std_frename, 1, 2, 0, 0)
+ 
+ #endif /* INTERFACE_APPS_STD_DEF */
+diff -ruN hexagonrpcd.orig/listener.c hexagonrpcd/listener.c
+--- a/hexagonrpcd/listener.c	2026-08-13 19:48:55
++++ b/hexagonrpcd/listener.c	2026-12-08 20:41:19
+@@ -24,6 +24,7 @@
+ #include <libhexagonrpc/interfaces/remotectl.def>
+ #include <stddef.h>
+ #include <stdio.h>
++#include <string.h>
+ 
+ #include "aee_error.h"
+ #include "interfaces/adsp_listener.def"
+@@ -142,7 +143,7 @@
+ 				  struct fastrpc_io_buffer **decoded)
+ {
+ 	struct fastrpc_decoder_context *ctx;
+-	char inbufs[256];
++	static char inbufs[65536];
+ 	char *outbufs = NULL;
+ 	uint32_t inbufs_len;
+ 	uint32_t outbufs_len;
+@@ -164,7 +165,7 @@
+ 				  *rctx, result,
+ 				  outbufs_len, outbufs,
+ 				  rctx, handle, sc,
+-				  &inbufs_len, 256, inbufs);
++				  &inbufs_len, sizeof(inbufs), inbufs);
+ 	if (ret) {
+ 		if (ret == -1)
+ 			perror("Could not fetch next FastRPC message");
+@@ -174,8 +175,8 @@
+ 		goto err_free_outbufs;
+ 	}
+ 
+-	if (inbufs_len > 256) {
+-		fprintf(stderr, "Large (>256B) input buffers aren't implemented\n");
++	if (inbufs_len > sizeof(inbufs)) {
++		fprintf(stderr, "Large (>64KB) input buffers (%u B) aren't implemented\n", inbufs_len);
+ 		ret = -1;
+ 		goto err_free_outbufs;
+ 	}
+@@ -238,6 +239,10 @@
+ 		*result = AEE_EUNSUPPORTED;
+ 		return 1;
+ 	}
++
++	if (method == 31 && !strcmp(ifaces[handle]->name, "apps_std") &&
++	    REMOTE_SCALARS_INBUFS(sc) == 3 && REMOTE_SCALARS_OUTBUFS(sc) == 0)
++		method = 33;
+ 
+ 	impl = &ifaces[handle]->procs[method];
+ 
+diff -ruN hexagonrpcd.orig/rpcd_builder.c hexagonrpcd/rpcd_builder.c
+--- a/hexagonrpcd/rpcd_builder.c	2026-12-08 20:41:19
++++ b/hexagonrpcd/rpcd_builder.c	2026-12-08 20:41:19
+@@ -167,14 +167,23 @@
+ 	 * Some platforms need this in / and some need it in /mnt/vendor. Form
+ 	 * a hard link between both locations.
+ 	 */
+-	persist_dir = hfs_mkdir("persist", 1,
+-				hfs_mkdir("sensors", 1,
+-					hfs_mkdir("registry", 2,
+-						hfs_map("registry", sns_reg),
+-						hfs_map("sns_reg_version", sns_reg_version)
++	const char *writable_reg = getenv("HEXAGONRPCD_WRITABLE_REGISTRY");
++	if (writable_reg != NULL && writable_reg[0] != '\0') {
++		persist_dir = hfs_mkdir("persist", 1,
++					hfs_mkdir("sensors", 1,
++						hfs_map("registry", writable_reg)
+ 					)
+-				)
+-		      );
++			      );
++	} else {
++		persist_dir = hfs_mkdir("persist", 1,
++					hfs_mkdir("sensors", 1,
++						hfs_mkdir("registry", 2,
++							hfs_map("registry", sns_reg),
++							hfs_map("sns_reg_version", sns_reg_version)
++						)
++					)
++			      );
++	}
+ 
+ 	/*
+ 	 * Some platforms need vendor in / and some need it in /system. Form

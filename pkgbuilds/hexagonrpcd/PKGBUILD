@@ -1,7 +1,7 @@
 # Qualcomm FastRPC file server for the DSPs (sensors on SLPI/SDSP)
 pkgname=hexagonrpcd
 pkgver=0.5.0
-pkgrel=1
+pkgrel=7
 pkgdesc="Qualcomm HexagonFS daemon (FastRPC reverse tunnel)"
 arch=(aarch64)
 url="https://github.com/linux-msm/hexagonrpc"
@@ -10,8 +10,16 @@ depends=(glibc)
 makedepends=(meson linux-api-headers)
 backup=(etc/conf.d/hexagonrpcd-sdsp)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
-        10-fastrpc.rules hexagonrpcd-sdsp.service hexagonrpcd-sdsp.conf)
-sha256sums=(SKIP SKIP SKIP SKIP)
+        10-fastrpc.rules hexagonrpcd-sdsp.service hexagonrpcd-sdsp.conf
+        0001-rpcd_builder-expose-sns_reg_version.patch
+        0002-writable-sensor-registry.patch)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP)
+
+prepare() {
+  cd "hexagonrpc-$pkgver"
+  patch -p1 < "$srcdir/0001-rpcd_builder-expose-sns_reg_version.patch"
+  patch -p1 < "$srcdir/0002-writable-sensor-registry.patch"
+}
 
 build() {
   arch-meson "hexagonrpc-$pkgver" build

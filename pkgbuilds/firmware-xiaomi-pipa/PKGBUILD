@@ -26,4 +26,7 @@ package() {
   rm -rf "$pkgdir/usr/share/qcom/sm8250/Xiaomi/pipa/"{acdb,dsp}
   find "$pkgdir/usr/share/qcom" -type f -exec chmod 0644 {} +
   find "$pkgdir/usr/share/qcom" -type d -exec chmod 0755 {} +
+  # Match mtime recorded in sensors/registry/sns_reg_config (1230768000) so SLPI
+  # skips rebuilding all 209 registry files (~45s stall) on every boot.
+  touch -d @1230768000 "$pkgdir/usr/share/qcom/sm8250/Xiaomi/pipa/sensors/config/"*.json
 }
