@@ -1,8 +1,4 @@
 [Unit]
-# While iio-sensor-proxy streams the accelerometer (auto-rotate) the SLPI
-# never power collapses, and one awake DSP keeps the whole SoC out of
-# CX/AOSS sleep (qcom_stats cxsd/aosd stay 0). Android stops the sensors
-# while asleep; do the same: stop the proxy before suspend, start it after.
 Description=Release sensors (SLPI) while the tablet sleeps
 Before=sleep.target
 StopWhenUnneeded=yes
@@ -10,8 +6,11 @@ StopWhenUnneeded=yes
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=-/usr/bin/systemctl stop iio-sensor-proxy.service
-ExecStop=-/usr/bin/systemctl start --no-block iio-sensor-proxy.service
+# Stop the SLPI file server cleanly (iio-sensor-proxy is BindsTo it and stops too).
+# Left running, it is frozen mid-call during s2idle and the SLPI sensor process
+# crashes, which costs ~45 s of sensor recovery after every wake.
+ExecStart=-/usr/bin/systemctl stop hexagonrpcd-sdsp.service
+ExecStop=-/usr/bin/systemctl start --no-block hexagonrpcd-sdsp.service iio-sensor-proxy.service
 
 [Install]
 WantedBy=sleep.target

@@ -46,8 +46,7 @@ Patches in [`kernel/patches-7.3`](kernel/patches-7.3), each with its reasoning i
   hard that not even a pseudo-NMI got through, with nothing in the logs. Cause: the 8 MiB ADSP FastRPC
   remote heap in `sm8250.dtsi` is a reusable CMA pool, but `fastrpc` hands the whole region to the
   ADSP through the hypervisor at probe. Linux kept giving those pages to ordinary processes, and the
-  first CPU access to one hung the core. The region is now `no-map` (patch 0035). The MMNOC TBU power
-  domains are also kept on, so SMMU TLB syncs never wait on a powered-off TBU (0034).
+  first CPU access to one hung the core. The region is now `no-map` (patch 0033).
 - **Display.** DSC programmed once per enable instead of every frame (fixes `vblank timeout` stalls),
   DSI PHY power-up fixes, DSC/pingpong pairing, plane and CRTC fixes, DP alt mode enabled.
 - **Deep sleep.** CPU memory votes active-only, MDSS register bus vote, camera and display clock

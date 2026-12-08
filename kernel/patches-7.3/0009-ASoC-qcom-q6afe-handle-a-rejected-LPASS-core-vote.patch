@@ -1,44 +1,47 @@
 From: locoholy <68823405+locoholy@users.noreply.github.com>
-Subject: [PATCH] ASoC: qcom: q6afe: retry a rejected LPASS core vote instead of faking success
+Subject: [PATCH] ASoC: qcom: q6afe: handle a rejected LPASS core vote
 
-Replaces the effect of 0009 (HACK: pretend the AFE vote did not return an
-error). Right after the audio PD comes up the DSP sometimes rejects
-AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST (status 0x16). The hack reported
-success and handed back a stale client handle, so the later devote failed
-(status 0x1). Retry up to 20 times 100 ms apart instead; in testing the
-second try succeeds. Votes and devotes are logged with their handles.
+Right after the audio PD comes up the DSP sometimes answers
+AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST with a basic response carrying
+an error (status 0x16) instead of a handle. q6afe treated that as an
+unknown command and the caller timed out.
+
+Report the rejection to the waiting caller and retry the vote up to 20
+times, 100 ms apart; in testing the second try succeeds. This replaces
+the pipa port's earlier "pretend the vote did not fail" hack (Val
+Packett), which handed back a stale handle that could never be devoted
+and kept the LPASS core voted on for good.
 
 ---
 --- a/sound/soc/qcom/qdsp6/q6afe.c
 +++ b/sound/soc/qcom/qdsp6/q6afe.c
-@@ -1039,11 +1039,15 @@
+@@ -1038,6 +1038,16 @@
+ 				wake_up(&afe->wait);
  			}
  			break;
- 		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
--			dev_err(afe->dev, "HACK(xiaomi-pipa): Pretending that the vote did not return an error\n");
++		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
 +			/* The DSP rejected the vote: no handle follows. */
- 			afe->result.opcode = AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
--			afe->result.status = 0;
++			afe->result.opcode = AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
 +			afe->result.status = res->status ? res->status : 1;
- 			wake_up(&afe->wait);
- 			break;
++			wake_up(&afe->wait);
++			break;
 +		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
-+			dev_info(afe->dev, "lpass devote blk %u: status 0x%x\n",
++			dev_dbg(afe->dev, "lpass devote blk %u: status 0x%x\n",
 +				 hdr->token, res->status);
 +			break;
  		default:
  			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
  			break;
-@@ -1924,6 +1928,8 @@
+@@ -1918,6 +1928,8 @@
  	pkt->hdr.opcode = AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST;
  	vote_cfg->hw_block_id = hw_block_id;
  	vote_cfg->client_handle = client_handle;
-+	dev_info(afe->dev, "lpass devote blk %u: handle %u\n",
++	dev_dbg(afe->dev, "lpass devote blk %u: handle %u\n",
 +		 hw_block_id, client_handle);
  
  	ret = apr_send_pkt(afe->apr, pkt);
  	if (ret < 0)
-@@ -1939,7 +1945,7 @@
+@@ -1933,7 +1945,7 @@
  	struct q6afe *afe = dev_get_drvdata(dev->parent);
  	struct afe_cmd_remote_lpass_core_hw_vote_request *vote_cfg;
  	struct apr_pkt *pkt;
@@ -47,7 +50,7 @@ second try succeeds. Votes and devotes are logged with their handles.
  	int pkt_size = APR_HDR_SIZE + sizeof(*vote_cfg);
  
  	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
-@@ -1961,14 +1967,29 @@
+@@ -1955,14 +1967,29 @@
  	strscpy(vote_cfg->client_name, client_name,
  			sizeof(vote_cfg->client_name));
  
@@ -77,7 +80,7 @@ second try succeeds. Votes and devotes are logged with their handles.
  
 -	return ret;
 +	*client_handle = afe->vote_result;
-+	dev_info(afe->dev, "lpass vote blk %u: handle %u (try %d)\n",
++	dev_dbg(afe->dev, "lpass vote blk %u: handle %u (try %d)\n",
 +		 hw_block_id, *client_handle, try);
 +
 +	return 0;
