@@ -2,6 +2,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as KeyboardUI from 'resource:///org/gnome/shell/ui/keyboard.js';
+import * as InputSourceManager from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 
 // Обычные текстовые поля получают ту же «расширенную» раскладку, что и
 // терминал: с Ctrl, Alt, Tab и стрелками. Без неё в Telegram и прочих
@@ -22,12 +23,30 @@ export default class PipaOskRu extends Extension {
             return orig.call(this, groupName,
                 EXTENDED_FOR.has(purpose) ? P.TERMINAL : purpose);
         };
+
+        // Глобус сразу переключает на следующую раскладку, без меню выбора.
+        this._origPopupLanguageMenu = proto._popupLanguageMenu;
+        const origPopup = this._origPopupLanguageMenu;
+        proto._popupLanguageMenu = function (keyActor) {
+            const ism = InputSourceManager.getInputSourceManager();
+            const sources = Object.values(ism.inputSources)
+                .sort((a, b) => a.index - b.index);
+            if (sources.length < 2)
+                return origPopup.call(this, keyActor);
+            const i = sources.indexOf(ism.currentSource);
+            sources[(i + 1) % sources.length].activate(true);
+            return undefined;
+        };
     }
 
     disable() {
         if (this._origUpdateLayout) {
             KeyboardUI.Keyboard.prototype._updateLayout = this._origUpdateLayout;
             this._origUpdateLayout = null;
+        }
+        if (this._origPopupLanguageMenu) {
+            KeyboardUI.Keyboard.prototype._popupLanguageMenu = this._origPopupLanguageMenu;
+            this._origPopupLanguageMenu = null;
         }
         Gio.resources_unregister(this._res);
         this._res = null;

@@ -4,7 +4,7 @@ mkinitcpio zram-generator
 # firmware: only what SM8250 needs (QCA6390 Wi-Fi/BT = atheros+qca, GPU/DSP = qcom)
 linux-firmware-qcom linux-firmware-atheros wireless-regdb
 networkmanager bluez bluez-utils openssh
-pipewire pipewire-alsa pipewire-pulse wireplumber alsa-ucm-conf alsa-utils
+pipewire pipewire-alsa pipewire-pulse wireplumber alsa-ucm-conf alsa-utils rtkit   # rtkit: realtime priority for PipeWire and the mutter KMS thread
 mesa vulkan-freedreno
 iio-sensor-proxy libssc
 tuned tuned-ppd

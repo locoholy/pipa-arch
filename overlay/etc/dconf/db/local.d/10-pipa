@@ -1,6 +1,6 @@
 [org/gnome/shell]
 # Cyrillic on-screen keyboard in terminals (GNOME has no ru-extended layout)
-enabled-extensions=['pipa-osk-ru@pipa', 'pipa-touch-scroll@pipa', 'pipa-portrait-tile@pipa', 'pipa-charge-limit@pipa']
+enabled-extensions=['pipa-osk-ru@pipa', 'pipa-touch-scroll@pipa', 'pipa-portrait-tile@pipa', 'pipa-charge-limit@pipa', 'pipa-shell-fixes@pipa']
 
 [org/gnome/settings-daemon/plugins/power]
 # suspend is masked on pipa (s2idle not reliable); pipa-powerkey handles the key
