@@ -46,7 +46,8 @@ Patches in [`kernel/patches-7.3`](kernel/patches-7.3), each with its reasoning i
   hard that not even a pseudo-NMI got through, with nothing in the logs. Cause: the 8 MiB ADSP FastRPC
   remote heap in `sm8250.dtsi` is a reusable CMA pool, but `fastrpc` hands the whole region to the
   ADSP through the hypervisor at probe. Linux kept giving those pages to ordinary processes, and the
-  first CPU access to one hung the core. The region is now `no-map` (patch 0033).
+  first CPU access to one hung the core. The region is now `no-map` (patch 0033, a backport of
+  Jianping Li's fix queued in linux-next; drop it on 7.4+).
 - **Display.** DSC programmed once per enable instead of every frame (fixes `vblank timeout` stalls),
   DSI PHY power-up fixes, DSC/pingpong pairing, plane and CRTC fixes, DP alt mode enabled.
 - **Deep sleep.** CPU memory votes active-only, MDSS register bus vote, camera and display clock
@@ -54,7 +55,10 @@ Patches in [`kernel/patches-7.3`](kernel/patches-7.3), each with its reasoning i
   so interconnect and clock `sync_state` can finish.
 - **Audio.** Retry of rejected LPASS votes, bit clock switched off when a stream ends (otherwise the
   ADSP never sleeps again).
-- **Charging.** Input current from USB-PD, fast charge current programming, 9 V PD sink.
+- **Charging.** Input current from USB-PD, fast charge current programming, 9 V PD sink, writable
+  float voltage so the charge limit is enforced by the charger itself, also in sleep (0034).
+- **CPU and DSPs.** The 3.19 GHz prime core OPP of the SM8250-AC (0036). scm votes the crypto path
+  to DDR, without which the CDSP image never passed authentication (0035).
 - **Touch.** Use-after-free on shutdown fixed (reboot no longer hangs on a dark screen).
 
 ## Build
