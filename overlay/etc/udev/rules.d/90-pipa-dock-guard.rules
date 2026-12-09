@@ -1,0 +1,4 @@
+# The USB-C port is in host mode (hub, dock, any USB device) exactly while the dwc3
+# xHCI root hub exists. Give its USB 2.0 root hub a stable alias and pull in the
+# sleep guard, which is bound to that alias and stops when the hub goes away.
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", DEVPATH=="*/a600000.usb/xhci-hcd.*/usb[0-9]*", ATTR{speed}=="480", TAG+="systemd", ENV{SYSTEMD_ALIAS}+="/sys/subsystem/usb/devices/pipahost", ENV{SYSTEMD_WANTS}+="pipa-dock-guard.service"

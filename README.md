@@ -32,8 +32,10 @@ Not working: front camera.
 
 ### Known issues
 
-- **Do not suspend with a USB-C hub attached.** On wake the USB controller (dwc3) can time out, and
-  USB, PD and the external monitor stay dead until reboot. Unplug the hub before sleep.
+- **No sleep while a USB-C hub is attached.** Resume from s2idle with the port in host mode times out
+  in the USB3/DP combo PHY, and USB, PD and the external monitor stay dead until reboot. So while
+  the port is in host mode, `pipa-dock-guard` blocks every sleep path: the power key only locks and
+  blanks the screens, and the tablet goes to sleep on its own once the hub is unplugged.
 - The external monitor may need a second try after wake (DP link training fails once).
 - If a hub with a charger stays silent (no monitor even after reboot), power-cycle the hub: unplug its
   charger for 10 s, plug the charger into the hub first, then the hub into the tablet.

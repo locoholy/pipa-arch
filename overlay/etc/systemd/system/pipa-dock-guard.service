@@ -1,0 +1,13 @@
+[Unit]
+Description=No system sleep while the USB-C port is in host mode
+# s2idle with the port in host mode breaks resume: the USB3/DP combo PHY times out
+# (qcom-qmp-combo-phy: phy initialization timed-out, DP link training -110), and
+# USB, PD and the external monitor stay dead until reboot, sometimes the whole wake.
+# While a hub is attached, the power key only locks and blanks (pipa-powerkey),
+# and every other sleep path (idle, menu, systemctl) is refused by logind.
+# Drop this unit once the kernel resumes the combo PHY correctly.
+BindsTo=sys-subsystem-usb-devices-pipahost.device
+After=sys-subsystem-usb-devices-pipahost.device
+
+[Service]
+ExecStart=/usr/bin/systemd-inhibit --what=sleep --mode=block --who=pipa-dock-guard "--why=USB-C hub attached: USB and the external monitor do not survive sleep" /usr/bin/sleep infinity

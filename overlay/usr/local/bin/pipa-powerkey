@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 # Кнопка питания как на Android:
-#   короткое нажатие — блокировка, гашение экрана и сон (s2idle);
+#   короткое нажатие — блокировка, гашение экрана и сон (s2idle); при подключённом
+#     хабе сон запрещён (pipa-dock-guard), экран просто гаснет до отключения хаба;
 #   повторное нажатие — пробуждение из сна на экран блокировки;
 #   удержание ≥ LONG_PRESS с — меню «Перезапуск / Выключение»;
 #   питание + громкость вниз (в любом порядке) — снимок экрана.
@@ -13,6 +14,7 @@ from gi.repository import Gio, GLib
 LONG_PRESS = 0.8          # с
 WAKE_DEBOUNCE = 1.2       # с: игнорировать KEY_POWER сразу после выхода из сна
 SUSPEND_DELAY_MS = 350    # мс: дать экрану блокировки зафиксироваться до suspend
+SUSPEND_RETRY_S = 30      # с: сон запрещён (хаб, pipa-dock-guard) — пробовать снова, пока экран погашен
 KEY_POWER = 116
 KEY_VOLUMEDOWN = 114
 EV_KEY = 1
@@ -94,7 +96,10 @@ def do_suspend():
                           GLib.Variant('(b)', (False,)), None,
                           Gio.DBusCallFlags.NONE, 5000, None)
     except GLib.Error as e:
+        # Отказ logind (обычно блокировка сна при подключённом хабе): экран уже
+        # погашен и заблокирован; уснём, когда хаб отключат.
         print('suspend:', e.message, flush=True)
+        state['suspend_timer'] = GLib.timeout_add_seconds(SUSPEND_RETRY_S, do_suspend)
     return GLib.SOURCE_REMOVE
 
 
