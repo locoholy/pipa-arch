@@ -1,0 +1,4 @@
+# The charger driver programs the full design voltage at probe; re-apply the limit.
+# Not ACTION=="add" only: on this board the boot-time add event never reached the
+# rule, so the first change event (e.g. cable plug) tags the device instead.
+ACTION!="remove", SUBSYSTEM=="power_supply", KERNEL=="pm8150b-charger", TAG+="systemd", ENV{SYSTEMD_WANTS}+="pipa-charge-limit.service"

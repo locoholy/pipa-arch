@@ -1,36 +1,63 @@
-#!/usr/bin/python3 -I
-# Ограничение заряда батареи (обходная зарядка).
-# Заряд >= LIMIT — заряд выключается, планшет питается от провода, батарея стоит.
-# Заряд <= LIMIT-5 — заряд снова включается. LIMIT=100 — обычная зарядка.
-# LIMIT читается из /etc/pipa-charge-limit (его пишет переключатель в быстрых настройках).
-import time, sys
-CONF = '/etc/pipa-charge-limit'
-CAP = '/sys/class/power_supply/qcom-battery/capacity'
-EN = '/sys/class/power_supply/pm8150b-charger/charging_enabled'
-HYST = 5
+#!/bin/sh
+# Battery charge limit.
+#
+# The charger hardware enforces the limit through its float voltage, so it holds
+# while the SoC is suspended (a userspace poller froze overnight and the battery
+# went 37% -> 97%). 80% is about 4.10 V on this battery (UPower history).
+#
+# Measured on the PM8150B (2026-12-09): a float voltage below the battery voltage
+# with charging enabled raises battery over-voltage, the battery then feeds the
+# system (-440 mA on the cable) and charging stays latched off until
+# charging_enabled goes 0 -> 1. With charging disabled the system runs from the
+# cable and the battery sits idle (-1 mA). So the charger must never be left
+# enabled above its float voltage.
+#
+# Runs on charger events (udev) and on every write to /etc/pipa-charge-limit (.path).
+# Writes only what differs: each write fires a charger event that re-runs this.
+CHG=/sys/class/power_supply/pm8150b-charger
+BAT=/sys/class/power_supply/qcom-battery
+LIMIT_UV=4100000
+MARGIN_UV=50000
 
-def rd(p, default=None):
-    try:
-        with open(p) as f: return f.read().strip()
-    except OSError: return default
+put() { [ "$(cat "$1")" = "$2" ] || echo "$2" > "$1"; }
 
-def limit():
-    try: v = int(rd(CONF, '80'))
-    except ValueError: v = 80
-    return max(50, min(100, v))
+lim=$(cat /etc/pipa-charge-limit 2>/dev/null)
+case "$lim" in
+	''|*[!0-9]*) lim=80 ;;
+esac
 
-def set_en(on):
-    want = '1' if on else '0'
-    if rd(EN) != want:
-        with open(EN, 'w') as f: f.write(want)
-        print(f'pipa-charge-limit: заряд {"включён" if on else "выключен"} '
-              f'(батарея {rd(CAP)}%, предел {limit()}%)', flush=True)
+if [ "$lim" -ge 100 ]; then
+	put "$CHG/constant_charge_voltage_max" "$(cat "$BAT/voltage_max_design")"
+	put "$CHG/charging_enabled" 1
+	exit 0
+fi
 
-while True:
-    try:
-        lim, cap = limit(), int(rd(CAP, '0'))
-        if lim >= 100 or cap <= lim - HYST: set_en(True)
-        elif cap >= lim: set_en(False)
-    except Exception as e:
-        print('pipa-charge-limit:', e, file=sys.stderr, flush=True)
-    time.sleep(10)
+st=$(cat "$CHG/status")
+vbat=$(cat "$BAT/voltage_now")
+# status reads "Not charging" near full even with current flowing; trust the current too.
+[ "$(cat "$BAT/current_now")" -gt 50000 ] && st=Charging
+
+if [ "$(cat "$CHG/online")" != 1 ]; then
+	# No cable, so no over-voltage now. Arm charging only below the limit: a
+	# cable plugged into a sleeping tablet then charges up to the float voltage,
+	# while at/above the limit it stays disabled (enabled + FV below vbat would
+	# latch over-voltage and drain the battery on the cable). Also runs before
+	# every suspend (sleep.target), since the battery has no charger events.
+	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
+	[ "$vbat" -lt $((LIMIT_UV - MARGIN_UV)) ] && put "$CHG/charging_enabled" 1
+elif [ "$vbat" -gt $LIMIT_UV ] ||
+     { [ "$vbat" -ge $((LIMIT_UV - MARGIN_UV)) ] && [ "$st" != Charging ]; }; then
+	# Above the limit, or at it and idle: run from the cable, and only then
+	# lower the float voltage.
+	put "$CHG/charging_enabled" 0
+	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
+elif [ "$st" = Charging ]; then
+	# Charging towards the float voltage from below: the hardware stops there.
+	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
+else
+	# Below the limit and not charging (also clears an over-voltage latch).
+	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
+	[ "$(cat "$CHG/charging_enabled")" = 1 ] && echo 0 > "$CHG/charging_enabled"
+	echo 1 > "$CHG/charging_enabled"
+fi
+echo "pipa-charge-limit: limit ${lim}%, vbat $((vbat / 1000)) mV, $st -> enabled=$(cat "$CHG/charging_enabled")"

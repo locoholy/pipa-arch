@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply the battery charge limit when the toggle changes it
+
+[Path]
+PathChanged=/etc/pipa-charge-limit
+
+[Install]
+WantedBy=multi-user.target

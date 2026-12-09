@@ -1,6 +1,7 @@
 {
   "uuid": "pipa-charge-limit@pipa",
   "name": "Зарядка до 80%",
-  "description": "Переключатель ограничения заряда (служба pipa-charge-limit).",
-  "shell-version": ["51"]
+  "description": "Переключатель ограничения заряда (pipa-charge-limit: потолок напряжения в контроллере зарядки).",
+  "shell-version": ["51"],
+  "session-modes": ["user", "unlock-dialog"]
 }

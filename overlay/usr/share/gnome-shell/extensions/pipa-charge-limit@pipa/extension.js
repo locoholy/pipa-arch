@@ -1,11 +1,13 @@
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
-// Пишет предел в /etc/pipa-charge-limit; системная служба pipa-charge-limit
-// раз в 10 с включает или выключает заряд.
+// Пишет предел в /etc/pipa-charge-limit; pipa-charge-limit.path видит правку
+// и выставляет потолок напряжения в контроллере зарядки (работает и во сне).
+// session-modes с unlock-dialog: переключатель виден и на экране блокировки.
 const CONF = '/etc/pipa-charge-limit';
 const LIMIT = 80;
 
@@ -18,8 +20,13 @@ function readLimit() {
 }
 
 function writeLimit(v) {
+    // Пишем прямо в файл: file_set_contents создаёт временный файл в /etc,
+    // а туда у пользователя нет прав (сам файл — его).
     try {
-        GLib.file_set_contents(CONF, `${v}\n`);
+        const io = Gio.File.new_for_path(CONF).open_readwrite(null);
+        io.truncate(0, null);
+        io.get_output_stream().write_all(new TextEncoder().encode(`${v}\n`), null);
+        io.close(null);
     } catch (e) {
         logError(e, 'pipa-charge-limit: не записал предел');
     }

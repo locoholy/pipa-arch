@@ -1,0 +1,119 @@
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:00:00 +0500
+Subject: [PATCH] power: supply: qcom_pm8150b: make the float voltage writable
+
+The float voltage is the only charge limit the charger enforces on its
+own. A userspace poller that toggles charging_enabled stops working once
+the SoC suspends: on a Xiaomi Pad 6 left on the charger overnight the
+battery went from 37% to 97% with an 80% limit configured.
+
+Expose FLOAT_VOLTAGE_CFG as constant_charge_voltage_max, readable and
+writable, bounded by the register range and by the battery's
+voltage-max-design. Probe now uses the same helper.
+
+Signed-off-by: locoholy <68823405+locoholy@users.noreply.github.com>
+---
+--- a/drivers/power/supply/qcom_pm8150b_charger.c
++++ b/drivers/power/supply/qcom_pm8150b_charger.c
+@@ -328,6 +328,7 @@
+ 	POWER_SUPPLY_PROP_ONLINE,
+ 	POWER_SUPPLY_PROP_USB_TYPE,
+ 	POWER_SUPPLY_PROP_CHARGING_ENABLED,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
+ };
+ 
+ static int smb5_get_prop_usb_online(struct smb5_chip *chip, int *val)
+@@ -652,7 +653,41 @@
+ 	else
+ 		*val = POWER_SUPPLY_HEALTH_GOOD;
+ 
++	return 0;
++}
++
++static int smb5_get_float_voltage(struct smb5_chip *chip, int *val)
++{
++	unsigned int reg;
++	int rc;
++
++	rc = regmap_read(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG, &reg);
++	if (rc < 0)
++		return rc;
++
++	*val = FLOAT_VOLTAGE_MIN_UV +
++	       (reg & FLOAT_VOLTAGE_SETTING_MASK) * FLOAT_VOLTAGE_STEP_UV;
+ 	return 0;
++}
++
++/*
++ * The float voltage is enforced by the charger hardware, so a lower value
++ * keeps the battery below full even while the SoC is suspended. Never allow
++ * more than the battery declares.
++ */
++static int smb5_set_float_voltage(struct smb5_chip *chip, int uv)
++{
++	if (!chip->batt_info)
++		return -EAGAIN;
++
++	if (uv < FLOAT_VOLTAGE_MIN_UV || uv > FLOAT_VOLTAGE_MAX_UV ||
++	    uv > chip->batt_info->voltage_max_design_uv)
++		return -EINVAL;
++
++	return regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
++				  FLOAT_VOLTAGE_SETTING_MASK,
++				  (uv - FLOAT_VOLTAGE_MIN_UV) /
++					  FLOAT_VOLTAGE_STEP_UV);
+ }
+ 
+ static int smb5_get_property(struct power_supply *psy,
+@@ -686,6 +721,8 @@
+ 		return smb5_apsd_get_charger_type(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+ 		return smb5_get_prop_charging_enabled(chip, &val->intval);
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		return smb5_get_float_voltage(chip, &val->intval);
+ 	default:
+ 		dev_err(chip->dev, "invalid property: %d\n", psp);
+ 		return -EINVAL;
+@@ -703,6 +740,8 @@
+ 		return smb5_set_current_limit(chip, val->intval);
+ 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+ 		return smb5_set_prop_charging_enabled(chip, val->intval);
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		return smb5_set_float_voltage(chip, val->intval);
+ 	default:
+ 		dev_err(chip->dev, "No setter for property: %d\n", psp);
+ 		return -EINVAL;
+@@ -715,6 +754,7 @@
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+ 		return 1;
+ 	default:
+ 		return 0;
+@@ -989,21 +1029,11 @@
+ 				     "Failed to get battery info\n");
+ 
+ 	float_voltage_uv = chip->batt_info->voltage_max_design_uv;
+-
+-	if (float_voltage_uv < FLOAT_VOLTAGE_MIN_UV ||
+-	    float_voltage_uv > FLOAT_VOLTAGE_MAX_UV)
+-		return dev_err_probe(
+-			chip->dev, -EINVAL,
+-			"Requested voltage %d uV outside valid range [%d, %d] uV\n",
+-			float_voltage_uv, FLOAT_VOLTAGE_MIN_UV,
+-			FLOAT_VOLTAGE_MAX_UV);
+-
+-	rc = (float_voltage_uv - FLOAT_VOLTAGE_MIN_UV) / FLOAT_VOLTAGE_STEP_UV;
+-
+-	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
+-				FLOAT_VOLTAGE_SETTING_MASK, rc);
++	rc = smb5_set_float_voltage(chip, float_voltage_uv);
+ 	if (rc < 0)
+-		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
++		return dev_err_probe(chip->dev, rc,
++				     "Couldn't set vbat max to %d uV\n",
++				     float_voltage_uv);
+ 
+ 	/*
+ 	 * The fast-charge current resets to 2 A, which is a PMIC default, not a
