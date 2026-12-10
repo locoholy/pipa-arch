@@ -43,6 +43,7 @@ WANT=(
   TYPEC_DP_ALTMODE=m                                                               # USB-C DP Alt Mode (monitor via hub); =m keeps vmlinux BTF stable
   MODULE_ALLOW_BTF_MISMATCH=y                                                      # a rebuilt vmlinux must not stop old modules (panel, wifi) from loading
   ARM64_PSEUDO_NMI=y SOFTLOCKUP_DETECTOR=y HARDLOCKUP_DETECTOR=y                   # backtrace of a hard-locked CPU (needs irqchip.gicv3_pseudo_nmi=1)
+  BT_RFCOMM=m                                                                      # Bluetooth headsets: HFP (mic) runs over RFCOMM
 )
 for kv in "${WANT[@]}"; do
   case "${kv#*=}" in y) ./scripts/config --enable "${kv%=*}";; m) ./scripts/config --module "${kv%=*}";; esac
