@@ -1,63 +1,113 @@
 #!/bin/sh
-# Battery charge limit.
+# Battery charge limit, held by the charger hardware and learned per battery.
 #
-# The charger hardware enforces the limit through its float voltage, so it holds
-# while the SoC is suspended (a userspace poller froze overnight and the battery
-# went 37% -> 97%). 80% is about 4.10 V on this battery (UPower history).
+# The PM8150B stops charging at its float voltage (FV) on its own, also while the
+# SoC sleeps, so the limit itself is a voltage. People think in percent, and the
+# voltage worth N % differs from cell to cell and drifts as the cell ages. So FV
+# is learned: whenever the charger has stopped at FV, the fuel gauge says what FV
+# is worth, and FV moves one step toward the target. It never leaves
+# [FV_MIN, FV_MAX], whatever the gauge reads.
 #
-# Measured on the PM8150B (2026-12-09): a float voltage below the battery voltage
-# with charging enabled raises battery over-voltage, the battery then feeds the
-# system (-440 mA on the cable) and charging stays latched off until
-# charging_enabled goes 0 -> 1. With charging disabled the system runs from the
-# cable and the battery sits idle (-1 mA). So the charger must never be left
-# enabled above its float voltage.
+# Measured on the PM8150B (2026-12-09): FV below the battery voltage with charging
+# enabled raises battery over-voltage; the battery then feeds the system (-440 mA
+# on the cable) and charging stays latched off until charging_enabled goes 0 -> 1.
+# Hence the one invariant below: charging is never enabled while FV < vbat.
 #
-# Runs on charger events (udev) and on every write to /etc/pipa-charge-limit (.path).
-# Writes only what differs: each write fires a charger event that re-runs this.
+# Runs on charger events (udev), on writes to /etc/pipa-charge-limit (.path),
+# before every suspend and every 10 minutes (.timer): the charger finishes a
+# charge without a uevent, and that stop is where FV is learned. Writes only what
+# differs, since each write fires another charger event and the runs settle in two
+# or three. Logs only the runs that wrote something.
 CHG=/sys/class/power_supply/pm8150b-charger
 BAT=/sys/class/power_supply/qcom-battery
-LIMIT_UV=4100000
-MARGIN_UV=50000
+STATE=/var/lib/pipa-charge-limit/float-voltage
 
-put() { [ "$(cat "$1")" = "$2" ] || echo "$2" > "$1"; }
+FV_FIRST=4100000	# before anything is learned: 74 % on the first pipa measured
+FV_MIN=3900000		# floor against a gauge misread
+FV_MAX=4200000		# wall, 170 mV under the 4.37 V design maximum
+UV_PER_PCT=10000	# slope near the top: 4.10 V = 74 %, 4.37 V = 100 %
+MAX_STEP=30000		# per stop at FV, so one bad reading moves little
+DEADBAND=2		# % off target that is left alone
+AT_FV=20000		# vbat this close to FV: the charger stopped there
+REFILL=50000		# below FV by this much: top up
 
-lim=$(cat /etc/pipa-charge-limit 2>/dev/null)
-case "$lim" in
-	''|*[!0-9]*) lim=80 ;;
-esac
+acted=
+put() { [ "$(cat "$1")" = "$2" ] || { echo "$2" > "$1"; acted=1; }; }
+num() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; }
+clamp() { [ "$1" -lt "$2" ] && echo "$2" && return; [ "$1" -gt "$3" ] && echo "$3" && return; echo "$1"; }
 
-if [ "$lim" -ge 100 ]; then
+# Stop charging first, so FV is never below vbat while enabled.
+rest() { put "$CHG/charging_enabled" 0; put "$CHG/constant_charge_voltage_max" "$1"; }
+# FV first, then a 0 -> 1 edge: restarts a finished charge and clears the latch.
+charge() {
+	put "$CHG/constant_charge_voltage_max" "$1"
+	[ "$(cat "$CHG/charging_enabled")" = 1 ] && echo 0 > "$CHG/charging_enabled"
+	echo 1 > "$CHG/charging_enabled"
+	acted=1
+}
+
+target=$(cat /etc/pipa-charge-limit 2>/dev/null)
+num "$target" || target=80
+
+if [ "$target" -ge 100 ]; then
 	put "$CHG/constant_charge_voltage_max" "$(cat "$BAT/voltage_max_design")"
 	put "$CHG/charging_enabled" 1
 	exit 0
 fi
 
-st=$(cat "$CHG/status")
+fv=$(cat "$STATE" 2>/dev/null)
+num "$fv" || fv=$FV_FIRST
+fv=$(clamp "$fv" $FV_MIN $FV_MAX)
 vbat=$(cat "$BAT/voltage_now")
+cap=$(cat "$BAT/capacity")
+num "$cap" || cap=$target	# no reading, no learning
 # status reads "Not charging" near full even with current flowing; trust the current too.
-[ "$(cat "$BAT/current_now")" -gt 50000 ] && st=Charging
+charging=0
+[ "$(cat "$CHG/status")" = Charging ] && charging=1
+[ "$(cat "$BAT/current_now")" -gt 50000 ] && charging=1
 
 if [ "$(cat "$CHG/online")" != 1 ]; then
-	# No cable, so no over-voltage now. Arm charging only below the limit: a
-	# cable plugged into a sleeping tablet then charges up to the float voltage,
-	# while at/above the limit it stays disabled (enabled + FV below vbat would
-	# latch over-voltage and drain the battery on the cable). Also runs before
-	# every suspend (sleep.target), since the battery has no charger events.
-	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
-	[ "$vbat" -lt $((LIMIT_UV - MARGIN_UV)) ] && put "$CHG/charging_enabled" 1
-elif [ "$vbat" -gt $LIMIT_UV ] ||
-     { [ "$vbat" -ge $((LIMIT_UV - MARGIN_UV)) ] && [ "$st" != Charging ]; }; then
-	# Above the limit, or at it and idle: run from the cable, and only then
-	# lower the float voltage.
-	put "$CHG/charging_enabled" 0
-	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
-elif [ "$st" = Charging ]; then
-	# Charging towards the float voltage from below: the hardware stops there.
-	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
+	# No cable. Arm charging only well below FV: a cable plugged into a sleeping
+	# tablet then charges up to FV, and never latches over-voltage.
+	put "$CHG/constant_charge_voltage_max" "$fv"
+	[ "$vbat" -lt $((fv - REFILL)) ] && put "$CHG/charging_enabled" 1
+	what=unplugged
+elif [ "$charging" = 1 ] && [ "$(cat "$CHG/constant_charge_voltage_max")" = "$fv" ]; then
+	# The charger regulates to FV itself. vbat reads above FV under charge
+	# current (cell resistance), which is not over-voltage: leave it alone.
+	what="charging to FV"
+elif [ "$vbat" -gt $((fv + AT_FV)) ]; then
+	rest "$fv"
+	what="above FV, resting on the cable"
+elif [ "$charging" = 1 ]; then
+	put "$CHG/constant_charge_voltage_max" "$fv"
+	what="charging to FV"
+elif [ "$vbat" -lt $((fv - REFILL)) ]; then
+	charge "$fv"
+	what="topping up to FV"
+elif [ "$vbat" -lt $((fv - AT_FV)) ]; then
+	rest "$fv"
+	what="near FV, resting on the cable"
 else
-	# Below the limit and not charging (also clears an over-voltage latch).
-	put "$CHG/constant_charge_voltage_max" $LIMIT_UV
-	[ "$(cat "$CHG/charging_enabled")" = 1 ] && echo 0 > "$CHG/charging_enabled"
-	echo 1 > "$CHG/charging_enabled"
+	# Stopped at FV: learn what it is worth.
+	err=$((target - cap))
+	step=0
+	[ "${err#-}" -ge $DEADBAND ] && step=$(clamp $((err * UV_PER_PCT)) $((-MAX_STEP)) $MAX_STEP)
+	new=$(clamp $((fv + step)) $FV_MIN $FV_MAX)
+	if [ "$new" -ne "$fv" ]; then
+		echo "$new" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+		acted=1
+	fi
+	if [ "$new" -gt "$fv" ]; then
+		charge "$new"
+		what="stopped at FV with $cap %, FV $((fv / 1000)) -> $((new / 1000)) mV, charging on"
+	elif [ "$new" -lt "$fv" ]; then
+		rest "$new"
+		what="stopped at FV with $cap %, FV $((fv / 1000)) -> $((new / 1000)) mV"
+	else
+		rest "$new"
+		what="stopped at FV with $cap %, on target"
+	fi
+	fv=$new
 fi
-echo "pipa-charge-limit: limit ${lim}%, vbat $((vbat / 1000)) mV, $st -> enabled=$(cat "$CHG/charging_enabled")"
+[ -z "$acted" ] || echo "pipa-charge-limit: target $target %, vbat $((vbat / 1000)) mV, $cap %: $what (FV $((fv / 1000)) mV, enabled=$(cat "$CHG/charging_enabled"))"

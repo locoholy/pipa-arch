@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-check the battery charge limit (a finished charge fires no charger event)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

@@ -58,7 +58,9 @@ Patches in [`kernel/patches-7.3`](kernel/patches-7.3), each with its reasoning i
 - **Audio.** Retry of rejected LPASS votes, bit clock switched off when a stream ends (otherwise the
   ADSP never sleeps again).
 - **Charging.** Input current from USB-PD, fast charge current programming, 9 V PD sink, writable
-  float voltage so the charge limit is enforced by the charger itself, also in sleep (0034).
+  float voltage so the charge limit is enforced by the charger itself, also in sleep (0034). The
+  voltage behind "80 %" is learned per battery: each time the charger stops at it, the fuel gauge
+  reading moves it one 10-30 mV step toward the target, never above 4.20 V.
 - **CPU and DSPs.** The 3.19 GHz prime core OPP of the SM8250-AC (0036). scm votes the crypto path
   to DDR, without which the CDSP image never passed authentication (0035).
 - **Touch.** Use-after-free on shutdown fixed (reboot no longer hangs on a dark screen).

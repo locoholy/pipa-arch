@@ -1,8 +1,9 @@
 [Unit]
 Description=Battery charge limit (charger float voltage from /etc/pipa-charge-limit)
 # Started by 90-pipa-charge-limit.rules on charger events, by
-# pipa-charge-limit.path when the quick-settings toggle writes the file, and
-# before every suspend (the battery draining off the cable fires no charger event).
+# pipa-charge-limit.path when the quick-settings toggle writes the file, before
+# every suspend (the battery draining off the cable fires no charger event) and
+# by pipa-charge-limit.timer (neither does a finished charge).
 # Each write fires another charger event; the script converges in 2-3 runs.
 Before=sleep.target
 StartLimitIntervalSec=10
@@ -11,6 +12,12 @@ StartLimitBurst=30
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/pipa-charge-limit
+# Learned float voltage: /var/lib/pipa-charge-limit/float-voltage
+StateDirectory=pipa-charge-limit
+# Runs every few minutes: keep systemd's start/stop lines out of the journal.
+# The script prints only when it changed something, at notice.
+SyslogLevel=notice
+LogLevelMax=notice
 
 [Install]
 WantedBy=sleep.target
