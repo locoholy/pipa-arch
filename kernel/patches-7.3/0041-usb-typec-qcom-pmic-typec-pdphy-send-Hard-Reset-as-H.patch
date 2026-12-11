@@ -1,0 +1,42 @@
+From ee89800340c71d8711a0ea9f88422c0fca2962ea Mon Sep 17 00:00:00 2001
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 05:44:57 +0000
+Subject: [PATCH 5/7] usb: typec: qcom-pmic-typec: pdphy: send Hard Reset as
+ Hard Reset
+
+qcom_pmic_typec_pdphy_pd_transmit_signal() selects frame type 1 for both
+TCPC_TX_HARD_RESET and TCPC_TX_CABLE_RESET. Frame type 1 is Cable Reset
+(TX_CONTROL_FRAME_TYPE_CABLE_RESET, defined but unused); Hard Reset is
+frame type 0, which is also what the downstream qpnp-pdphy driver sends.
+
+Every Hard Reset therefore went out as a Cable Reset, which a source
+ignores: when SinkWaitCapTimer expired, the sink sent two "Hard Resets",
+gave up on PD and stayed at 5V. With an Apple 30W adapter on a Xiaomi
+Pad 6 (PM8150B) the adapter never cycled VBUS before this change (no
+vbus-change interrupt) and does after it.
+
+Fixes: a4422ff22142 ("usb: typec: qcom: Add Qualcomm PMIC Type-C driver")
+Signed-off-by: locoholy <68823405+locoholy@users.noreply.github.com>
+---
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+index 358e95d..fa990d0 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+@@ -199,8 +199,9 @@ qcom_pmic_typec_pdphy_pd_transmit_signal(struct pmic_typec_pdphy *pmic_typec_pdp
+ 	else
+ 		val |= TX_CONTROL_RETRY_COUNT(3);
+ 
+-	if (type == TCPC_TX_CABLE_RESET || type == TCPC_TX_HARD_RESET)
+-		val |= TX_CONTROL_FRAME_TYPE(1);
++	/* Hard Reset is frame type 0 */
++	if (type == TCPC_TX_CABLE_RESET)
++		val |= TX_CONTROL_FRAME_TYPE_CABLE_RESET;
+ 
+ 	ret = regmap_write(pmic_typec_pdphy->regmap,
+ 			   pmic_typec_pdphy->base + USB_PDPHY_TX_CONTROL_REG, val);
+-- 
+2.56.1
+

@@ -1,0 +1,52 @@
+From 1f22d94c98fd8c27d3a31624f8dae015c404c6fd Mon Sep 17 00:00:00 2001
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 05:44:57 +0000
+Subject: [PATCH 4/7] usb: typec: qcom-pmic-typec: keep the sink attached
+ across a Hard Reset
+
+A source answers a Hard Reset by taking VBUS down to vSafe0V and back
+while staying attached. The Type-C block leaves the attached sink state
+when VBUS goes away, so TCPM sees CC open in SNK_HARD_RESET_WAIT_VBUS,
+moves to SNK_UNATTACHED and starts over with a cleared Hard Reset
+counter. With a source that ignores the sink's messages after the reset
+this never ends: VBUS cycles every 1.5 seconds.
+
+Set EXIT_SNK_BASED_ON_CC, so the block leaves the sink state on a CC
+detach only. The downstream driver sets it for the duration of a Hard
+Reset. TCPM tracks VBUS itself through the vbus-change interrupt and
+already handles VBUS loss in the other sink states, and an unplug still
+opens CC first.
+
+Seen on a Xiaomi Pad 6 (PM8150B) with an Apple 30W USB-C adapter, once
+Hard Reset is actually sent as such.
+
+Fixes: a4422ff22142 ("usb: typec: qcom: Add Qualcomm PMIC Type-C driver")
+Signed-off-by: locoholy <68823405+locoholy@users.noreply.github.com>
+---
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+index aea73ef..73934ef 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+@@ -669,8 +669,14 @@ static int qcom_pmic_typec_port_start(struct pmic_typec *tcpm,
+ 	if (ret)
+ 		goto done;
+ 
+-	/* Set CC threshold to 1.6 Volts | tPDdebounce = 10-20ms */
+-	mask = SEL_SRC_UPPER_REF | USE_TPD_FOR_EXITING_ATTACHSRC;
++	/*
++	 * Set CC threshold to 1.6 Volts | tPDdebounce = 10-20ms.
++	 * Leave the attached sink state on CC detach only: a source drops
++	 * VBUS to vSafe0V during a Hard Reset without detaching, and TCPM
++	 * tracks VBUS through the vbus-change interrupt.
++	 */
++	mask = SEL_SRC_UPPER_REF | USE_TPD_FOR_EXITING_ATTACHSRC |
++	       EXIT_SNK_BASED_ON_CC;
+ 	ret = regmap_update_bits(pmic_typec_port->regmap,
+ 				 pmic_typec_port->base + TYPEC_EXIT_STATE_CFG_REG,
+ 				 mask, mask);
+-- 
+2.56.1
+

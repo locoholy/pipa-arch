@@ -4,7 +4,9 @@
 #     хабе сон запрещён (pipa-dock-guard), экран просто гаснет до отключения хаба;
 #   повторное нажатие — пробуждение из сна на экран блокировки;
 #   удержание ≥ LONG_PRESS с — меню «Перезапуск / Выключение»;
-#   питание + громкость вниз (в любом порядке) — снимок экрана.
+#   питание + громкость вниз (в любом порядке) — снимок экрана;
+#   пробуждение от USB-C (зарядку вставили или вынули во сне) — экран показывает
+#     заряд и через CABLE_WAKE_S с без касаний снова гаснет и засыпает, как iPad.
 # Читает /dev/input напрямую (пользователь в группе input).
 import os, struct, sys, time, subprocess
 import gi
@@ -15,6 +17,11 @@ LONG_PRESS = 0.8          # с
 WAKE_DEBOUNCE = 1.2       # с: игнорировать KEY_POWER сразу после выхода из сна
 SUSPEND_DELAY_MS = 350    # мс: дать экрану блокировки зафиксироваться до suspend
 SUSPEND_RETRY_S = 30      # с: сон запрещён (хаб, pipa-dock-guard) — пробовать снова, пока экран погашен
+CABLE_WAKE_S = 10         # с: после пробуждения от USB-C без касаний — обратно в сон
+# Время последнего подключения или отключения на порту USB-C (мс, CLOCK_MONOTONIC):
+# драйвер отмечает каждое такое событие как событие пробуждения.
+TYPEC_LAST_EVENT = '/sys/bus/platform/drivers/qcom,pmic-typec/c440000.spmi:pmic@2:typec@1500/power/wakeup_last_time_ms'
+CABLE_RECENT_MS = 5000    # событие порта не раньше стольких мс до пробуждения — значит, разбудил кабель
 KEY_POWER = 116
 KEY_VOLUMEDOWN = 114
 EV_KEY = 1
@@ -67,7 +74,7 @@ def screensaver(method, args=None):
 
 state = {'blanked': False, 'on_since': None, 'down_at': None, 'timer': 0,
          'suspend_timer': 0, 'long': False, 'vol_down': False, 'combo': False,
-         'woke_at': 0.0}
+         'woke_at': 0.0, 'cable_timer': 0}
 
 
 def screenshot():
@@ -124,8 +131,38 @@ def wake():
     state['blanked'] = False
 
 
+def woken_by_cable():
+    try:
+        with open(TYPEC_LAST_EVENT) as f:
+            last = int(f.read())
+    except (OSError, ValueError):
+        return False
+    return 0 < time.monotonic() * 1000 - last < CABLE_RECENT_MS
+
+
+def idle_ms():
+    r = bus.call_sync('org.gnome.Mutter.IdleMonitor', '/org/gnome/Mutter/IdleMonitor/Core',
+                      'org.gnome.Mutter.IdleMonitor', 'GetIdletime', None, None,
+                      Gio.DBusCallFlags.NONE, -1, None)
+    return r.unpack()[0]
+
+
+def cable_wake_done():
+    """Разбудил кабель: если за это время никто не трогал планшет — снова спать."""
+    state['cable_timer'] = 0
+    try:
+        if not state['blanked'] and idle_ms() >= (CABLE_WAKE_S - 1) * 1000:
+            blank()
+    except GLib.Error as e:
+        print('cable wake:', e.message, flush=True)
+    return GLib.SOURCE_REMOVE
+
+
 def on_prepare_for_sleep(conn, sender, path, iface, signal, params):
     sleeping = params.unpack()[0]
+    if state['cable_timer']:
+        GLib.source_remove(state['cable_timer'])
+        state['cable_timer'] = 0
     if not sleeping:
         # Только что вышли из сна: зажигаем экран и гасим дребезг кнопки пробуждения.
         state['woke_at'] = time.monotonic()
@@ -134,6 +171,8 @@ def on_prepare_for_sleep(conn, sender, path, iface, signal, params):
             GLib.source_remove(state['timer'])
             state['timer'] = 0
         wake()
+        if woken_by_cable():
+            state['cable_timer'] = GLib.timeout_add_seconds(CABLE_WAKE_S, cable_wake_done)
 
 
 def on_long():

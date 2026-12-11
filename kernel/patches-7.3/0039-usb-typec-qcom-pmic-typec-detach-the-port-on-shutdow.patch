@@ -1,0 +1,122 @@
+From af5b661c9552469950b45c7ef3fefc4b6eec22f7 Mon Sep 17 00:00:00 2001
+From: Neil Armstrong <neil.armstrong@linaro.org>
+Date: Tue, 1 Dec 2026 09:50:47 +0100
+Subject: [PATCH 3/7] usb: typec: qcom-pmic-typec: detach the port on shutdown
+
+On reboot or power off the port is left as is: a source partner keeps
+the negotiated contract, possibly above 5V, and a sink partner stays
+powered by the OTG boost while nothing services the port anymore.
+
+Add a shutdown callback stopping the port and the PD PHY, unregistering
+the TCPM port, which turns VBUS and VCONN off, and finally disabling the
+Type-C block so the partner sees a detach. Also disable on remove.
+
+Disabling it straight from DRP mode can trigger an over-voltage fault on
+the VBUS boost, so switch it first to sink only mode for 2ms, then present
+neither Rp nor Rd, so a connected partner detects a detach in a safe way.
+
+Assisted-by: LLM
+Fixes: a4422ff22142 ("usb: typec: qcom: Add Qualcomm PMIC Type-C driver")
+Fixes: f1a27f081c1f ("usb: typec: qcom-pmic-typec: allow different implementations for the port backend")
+Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+Signed-off-by: Neil Armstrong <neil.armstrong@linaro.org>
+---
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c | 12 +++++++++
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h |  1 +
+ .../typec/tcpm/qcom/qcom_pmic_typec_port.c    | 25 ++++++++++++++++---
+ 3 files changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
+index d770e58..40548ff 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
+@@ -132,6 +132,17 @@ static void qcom_pmic_typec_remove(struct platform_device *pdev)
+ 	tcpm->port_stop(tcpm);
+ 	tcpm_unregister_port(tcpm->tcpm_port);
+ 	fwnode_handle_put(tcpm->tcpc.fwnode);
++	tcpm->port_disable(tcpm);
++}
++
++static void qcom_pmic_typec_shutdown(struct platform_device *pdev)
++{
++	struct pmic_typec *tcpm = platform_get_drvdata(pdev);
++
++	tcpm->pdphy_stop(tcpm);
++	tcpm->port_stop(tcpm);
++	tcpm_unregister_port(tcpm->tcpm_port);
++	tcpm->port_disable(tcpm);
+ }
+ 
+ static const struct pmic_typec_resources pm8150b_typec_res = {
+@@ -158,6 +169,7 @@ static struct platform_driver qcom_pmic_typec_driver = {
+ 	},
+ 	.probe = qcom_pmic_typec_probe,
+ 	.remove = qcom_pmic_typec_remove,
++	.shutdown = qcom_pmic_typec_shutdown,
+ };
+ 
+ module_platform_driver(qcom_pmic_typec_driver);
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
+index 3c75820..0818582 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
+@@ -20,6 +20,7 @@ struct pmic_typec {
+ 	int (*port_start)(struct pmic_typec *tcpm,
+ 			  struct tcpm_port *tcpm_port);
+ 	void (*port_stop)(struct pmic_typec *tcpm);
++	void (*port_disable)(struct pmic_typec *tcpm);
+ };
+ 
+ #define tcpc_to_tcpm(_tcpc_) container_of(_tcpc_, struct pmic_typec, tcpc)
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+index 3d23994..aea73ef 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+@@ -700,6 +700,26 @@ static void qcom_pmic_typec_port_stop(struct pmic_typec *tcpm)
+ 	disable_delayed_work_sync(&pmic_typec_port->cc_debounce_dwork);
+ }
+ 
++static void qcom_pmic_typec_port_disable(struct pmic_typec *tcpm)
++{
++	struct pmic_typec_port *pmic_typec_port = tcpm->pmic_typec_port;
++
++	/*
++	 * Disabling the Type-C block straight from DRP mode can trigger
++	 * a VBUS boost over-voltage fault, so go through sink only mode first.
++	 */
++	regmap_write(pmic_typec_port->regmap,
++		     pmic_typec_port->base + TYPEC_MODE_CFG_REG,
++		     EN_SNK_ONLY);
++
++	usleep_range(2000, 3000);
++
++	/* Present neither Rp nor Rd, so a connected partner detects a detach */
++	regmap_write(pmic_typec_port->regmap,
++		     pmic_typec_port->base + TYPEC_MODE_CFG_REG,
++		     TYPEC_DISABLE_CMD);
++}
++
+ int qcom_pmic_typec_port_probe(struct platform_device *pdev,
+ 			       struct pmic_typec *tcpm,
+ 			       const struct pmic_typec_port_resources *res,
+@@ -780,15 +800,14 @@ int qcom_pmic_typec_port_probe(struct platform_device *pdev,
+ 
+ 	tcpm->port_start = qcom_pmic_typec_port_start;
+ 	tcpm->port_stop = qcom_pmic_typec_port_stop;
++	tcpm->port_disable = qcom_pmic_typec_port_disable;
+ 
+ 	/*
+ 	 * The Type-C block may have been left attached by the bootloader,
+ 	 * force a detach longer than tPDDebounce so the partner and TCPM
+ 	 * start from a known state.
+ 	 */
+-	regmap_write(pmic_typec_port->regmap,
+-		     pmic_typec_port->base + TYPEC_MODE_CFG_REG,
+-		     TYPEC_DISABLE_CMD);
++	qcom_pmic_typec_port_disable(tcpm);
+ 
+ 	msleep(200);
+ 
+-- 
+2.56.1
+

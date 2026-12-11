@@ -1,0 +1,59 @@
+From 1bb72cb9242ca2c44d37658adaad9e69f8e5d1ed Mon Sep 17 00:00:00 2001
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 05:44:57 +0000
+Subject: [PATCH 6/7] usb: typec: qcom-pmic-typec: pdphy: reset the PHY when
+ enabling RX
+
+The PD PHY is enabled once, in qcom_pmic_typec_pdphy_start(), and is
+never reset for a new PD session. After a Hard Reset that follows an
+unanswered Soft_Reset, the PHY on PM8150B receives nothing: no msg-rx and
+no msg-rx-discarded interrupt while the source re-sends
+Source_Capabilities, so the next Hard Reset fails as well and the port
+stays at 5V.
+
+The downstream driver re-initialises the PHY at every attach
+(pd_phy_open() from usbpd_startup_common()). TCPM enables RX at the start
+of every sink and source PD session, so reset the PHY there. With it the
+same sequence negotiates 9V after the first Hard Reset (Xiaomi Pad 6,
+Apple 30W adapter).
+
+Fixes: a4422ff22142 ("usb: typec: qcom: Add Qualcomm PMIC Type-C driver")
+Signed-off-by: locoholy <68823405+locoholy@users.noreply.github.com>
+---
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+index fa990d0..145854b 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+@@ -405,6 +405,8 @@ static irqreturn_t qcom_pmic_typec_pdphy_isr(int irq, void *dev_id)
+ 	return IRQ_HANDLED;
+ }
+ 
++static int pmic_typec_pdphy_reset(struct pmic_typec_pdphy *pmic_typec_pdphy);
++
+ static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
+ {
+ 	struct pmic_typec *tcpm = tcpc_to_tcpm(tcpc);
+@@ -412,6 +414,17 @@ static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
+ 	unsigned long flags;
+ 	int ret;
+ 
++	/*
++	 * TCPM enables RX at the start of every PD session. Start it from a
++	 * freshly reset PHY, as the downstream driver does on every attach:
++	 * after a Hard Reset the PHY may otherwise receive nothing at all.
++	 */
++	if (on) {
++		ret = pmic_typec_pdphy_reset(pmic_typec_pdphy);
++		if (ret)
++			return ret;
++	}
++
+ 	spin_lock_irqsave(&pmic_typec_pdphy->lock, flags);
+ 
+ 	ret = regmap_write(pmic_typec_pdphy->regmap,
+-- 
+2.56.1
+

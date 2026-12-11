@@ -1,0 +1,153 @@
+From 1acd39e1ba9517db1006929951e011595b440057 Mon Sep 17 00:00:00 2001
+From: locoholy <68823405+locoholy@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 05:44:57 +0000
+Subject: [PATCH 7/7] usb: typec: qcom-pmic-typec: support wakeup on attach and
+ detach
+
+spmi-pmic-arb masks non-wakeup interrupts across suspend and clears
+their latched status when it unmasks them, so a Type-C attach or detach
+during suspend is lost: after resume TCPM still sees the old state. A
+charger plugged in during s2idle stays at default USB power, as the
+charger driver finds a BC1.2 DCP, and no PD contract is negotiated until
+the cable is replugged.
+
+Make the port wakeup capable and, when wakeup is enabled, arm the
+attach-detach and cc-state-change interrupts, which are wakeup sources in
+the downstream driver too. Wakeup stays disabled by default. On resume
+let TCPM re-read CC and VBUS, so a change made while wakeup was disabled
+is noticed as well. Report attach and detach as wakeup events, which
+also aborts a suspend that races with them.
+
+Signed-off-by: locoholy <68823405+locoholy@users.noreply.github.com>
+---
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c | 34 +++++++++++++++++++
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h |  1 +
+ .../typec/tcpm/qcom/qcom_pmic_typec_port.c    | 26 +++++++++++++-
+ 3 files changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
+index 40548ff..a82e28e 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
+@@ -110,6 +110,9 @@ static int qcom_pmic_typec_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto pdphy_stop;
+ 
++	/* Off by default, userspace enables it through power/wakeup */
++	device_set_wakeup_capable(dev, true);
++
+ 	return 0;
+ 
+ pdphy_stop:
+@@ -145,6 +148,36 @@ static void qcom_pmic_typec_shutdown(struct platform_device *pdev)
+ 	tcpm->port_disable(tcpm);
+ }
+ 
++static int qcom_pmic_typec_suspend(struct device *dev)
++{
++	struct pmic_typec *tcpm = dev_get_drvdata(dev);
++
++	if (device_may_wakeup(dev))
++		tcpm->port_set_wake(tcpm, true);
++
++	return 0;
++}
++
++static int qcom_pmic_typec_resume(struct device *dev)
++{
++	struct pmic_typec *tcpm = dev_get_drvdata(dev);
++
++	if (device_may_wakeup(dev))
++		tcpm->port_set_wake(tcpm, false);
++
++	/*
++	 * The PMIC interrupt controller masks non-wakeup interrupts across
++	 * suspend and drops what latched meanwhile: re-read CC and VBUS.
++	 */
++	tcpm_cc_change(tcpm->tcpm_port);
++	tcpm_vbus_change(tcpm->tcpm_port);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(qcom_pmic_typec_pm_ops,
++				qcom_pmic_typec_suspend, qcom_pmic_typec_resume);
++
+ static const struct pmic_typec_resources pm8150b_typec_res = {
+ 	.pdphy_res = &pm8150b_pdphy_res,
+ 	.port_res = &pm8150b_port_res,
+@@ -166,6 +199,7 @@ static struct platform_driver qcom_pmic_typec_driver = {
+ 	.driver = {
+ 		.name = "qcom,pmic-typec",
+ 		.of_match_table = qcom_pmic_typec_table,
++		.pm = pm_sleep_ptr(&qcom_pmic_typec_pm_ops),
+ 	},
+ 	.probe = qcom_pmic_typec_probe,
+ 	.remove = qcom_pmic_typec_remove,
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
+index 0818582..556e0be 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
+@@ -20,6 +20,7 @@ struct pmic_typec {
+ 	int (*port_start)(struct pmic_typec *tcpm,
+ 			  struct tcpm_port *tcpm_port);
+ 	void (*port_stop)(struct pmic_typec *tcpm);
++	void (*port_set_wake)(struct pmic_typec *tcpm, bool on);
+ 	void (*port_disable)(struct pmic_typec *tcpm);
+ };
+ 
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+index 73934ef..b62b63d 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+@@ -267,8 +267,11 @@ done:
+ 	if (vbus_change)
+ 		tcpm_vbus_change(pmic_typec_port->tcpm_port);
+ 
+-	if (cc_change)
++	if (cc_change) {
++		/* Report it, so an attach while suspending aborts the suspend */
++		pm_wakeup_event(pmic_typec_port->dev, 0);
+ 		tcpm_cc_change(pmic_typec_port->tcpm_port);
++	}
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -726,6 +729,26 @@ static void qcom_pmic_typec_port_disable(struct pmic_typec *tcpm)
+ 		     TYPEC_DISABLE_CMD);
+ }
+ 
++static void qcom_pmic_typec_port_set_wake(struct pmic_typec *tcpm, bool on)
++{
++	struct pmic_typec_port *pmic_typec_port = tcpm->pmic_typec_port;
++	struct pmic_typec_port_irq_data *irq_data;
++	int i;
++
++	for (i = 0; i < pmic_typec_port->nr_irqs; i++) {
++		irq_data = &pmic_typec_port->irq_data[i];
++
++		if (irq_data->virq != PMIC_TYPEC_ATTACH_DETACH_IRQ &&
++		    irq_data->virq != PMIC_TYPEC_CC_STATE_IRQ)
++			continue;
++
++		if (on)
++			enable_irq_wake(irq_data->irq);
++		else
++			disable_irq_wake(irq_data->irq);
++	}
++}
++
+ int qcom_pmic_typec_port_probe(struct platform_device *pdev,
+ 			       struct pmic_typec *tcpm,
+ 			       const struct pmic_typec_port_resources *res,
+@@ -806,6 +829,7 @@ int qcom_pmic_typec_port_probe(struct platform_device *pdev,
+ 
+ 	tcpm->port_start = qcom_pmic_typec_port_start;
+ 	tcpm->port_stop = qcom_pmic_typec_port_stop;
++	tcpm->port_set_wake = qcom_pmic_typec_port_set_wake;
+ 	tcpm->port_disable = qcom_pmic_typec_port_disable;
+ 
+ 	/*
+-- 
+2.56.1
+

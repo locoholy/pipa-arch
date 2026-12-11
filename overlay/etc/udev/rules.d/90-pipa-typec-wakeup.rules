@@ -1,0 +1,5 @@
+# Wake from sleep on a USB-C attach or detach, so a charger plugged in while
+# asleep still gets a USB PD contract (9 V) instead of default 5 V.
+# The kernel only makes the port wakeup capable; pipa-powerkey puts the tablet
+# back to sleep if nobody touches it after such a wakeup.
+ACTION=="add", SUBSYSTEM=="platform", DRIVER=="qcom,pmic-typec", ATTR{power/wakeup}="enabled"

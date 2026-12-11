@@ -1,0 +1,38 @@
+From e17ff7a8308708239828e8a25cb30feacc158e08 Mon Sep 17 00:00:00 2001
+From: Neil Armstrong <neil.armstrong@linaro.org>
+Date: Tue, 1 Dec 2026 09:50:45 +0100
+Subject: [PATCH 1/7] usb: typec: qcom-pmic-typec: pdphy: disable the PD PHY on
+ stop
+
+qcom_pmic_typec_pdphy_stop() only terminates the ongoing transmission and
+clears the RX frame filter, the PD PHY itself stays enabled.
+
+Use qcom_pmic_typec_pdphy_disable() so the PD PHY is also turned off
+before its supply is released, leaving it in the same state as before
+qcom_pmic_typec_pdphy_start().
+
+Assisted-by: LLM
+Fixes: a4422ff22142 ("usb: typec: qcom: Add Qualcomm PMIC Type-C driver")
+Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+Acked-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>
+Signed-off-by: Neil Armstrong <neil.armstrong@linaro.org>
+---
+ drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+index 926fa01..358e95d 100644
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+@@ -545,7 +545,7 @@ static void qcom_pmic_typec_pdphy_stop(struct pmic_typec *tcpm)
+ 
+ 	cancel_work_sync(&pmic_typec_pdphy->reset_work);
+ 
+-	qcom_pmic_typec_pdphy_reset_on(pmic_typec_pdphy);
++	qcom_pmic_typec_pdphy_disable(pmic_typec_pdphy);
+ 
+ 	regulator_disable(pmic_typec_pdphy->vdd_pdphy);
+ }
+-- 
+2.56.1
+
